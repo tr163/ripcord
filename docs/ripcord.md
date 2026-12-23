@@ -329,11 +329,11 @@ safety gate, executor) and runs one task at a time; events go to an in-process `
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/` | GET | landing page (future GUI will live here) |
-| `/api/status` | GET | started/busy/live/provider/model/hedge/observer/reflector/history/active_task/uptime/log tail |
+| `/api/status` | GET | started/busy/live/provider/model/hedge/observer/reflector/history/active_task/queue/uptime/log tail |
 | `/api/board` | GET | blackboard snapshot: task, frame mark, observation, intent, recent actions, reflection |
 | `/api/history` | GET | `?kind=action,observation&last=20&text=...&limit=N` → archived events |
-| `/api/task` | POST | `{"text":"open notepad"}` → `202 {"id","text","state":"working"}`; `409` while busy, `400` on bad body |
-| `/api/stop` | POST | cancel the running task, release held input, return status |
+| `/api/task` | POST | `{"text":"open notepad"}` → `202 {"id","text","state":"working"}`; while busy → `202 {"state":"queued","position":N}` (FIFO, identical queued text deduplicated); `400` on bad body |
+| `/api/stop` | POST | cancel the running task, release held input, clear the queue; `{"clear_queue": false}` cancels only the current task and lets the next queued task start |
 | `/api/events` | GET | SSE stream: initial `status` frame, then `log` / `task` / `result` / `observer` / `status` events; `: ping` heartbeat |
 
 ```bash
@@ -352,6 +352,25 @@ Runtime limits and robustness: `ripcord api`/`gui` default to **24 turns** per t
 **300 s** (overridable with `--max-turns N` / `--max-seconds S`). Freefall's `run` defaults stay 10/6 turns and 120 s.
 An empty planner reply (`the planner returned no text`, e.g. a reasoning-only / transport hiccup) is now retried once
 before the run ends, instead of ending the task mid-way.
+
+### Long tasks and concurrency safety
+
+- **Single executor, FIFO task queue**: only one task drives mouse/keyboard at a time (two agents steering one desktop
+  is the classic conflict). `POST /api/task` while busy queues the task (deduplicated by exact text) and the runtime
+  activates the next queued task when the current one finishes, errors or is cancelled; `queued` / `queue_clear` /
+  `task` / `result` events describe the transitions. `stop(clear_queue=True)` clears the queue; `stop(clear_queue=False)`
+  cancels only the current task and moves on. Cancellation also handles a task cancelled before its coroutine ran its
+  first step (state is reset by `stop` itself, no stuck `busy=True`).
+- **Provider isolation for concurrent agents**: the background Observer no longer reuses the planner's provider object
+  (concurrent streams on one instance raced on its `timing`/`last_usage` fields). `make_observer_provider()` creates a
+  dedicated provider instance, copies the OpenCode Go `x-opencode-session` id for prefix-cache hits, and wraps it in
+  `PooledProvider(PRIORITY_OBSERVER)` on the shared `RequestPool`. The Reflector likewise uses its own provider instance
+  (`make_reflector`), and every hedge leg is a separate instance; only the tool/model-level session header is shared.
+- **Bounded event queues**: `EventBus` drops the oldest event for a slow subscriber instead of blocking producers, so a
+  stalled GUI/SSE client can never stall the planner or Observer.
+- **Board/Agent serialization**: all board writes happen on the event loop without awaits inside mutators; Observer,
+  Planner and Reflector only communicate via immutable `BoardSnapshot`s, and the existing `RequestPool` bounds
+  in-flight model calls (`max_inflight`, priorities USER > OBSERVER > HEDGE).
 
 ## `freefall serve` integration
 
@@ -419,6 +438,13 @@ Recorded runs (2026-12-24):
   (DRIVE_MAX_TURNS), and one `provider_error: the planner returned no text` (empty reply ended the run). Fixed for
   API/GUI by raising runtime limits to 24 turns / 300 s (`--max-turns`, `--max-seconds`) and retrying an empty planner
   reply once (`tests/test_ripcord_brain_retry.py`)
+- Queue/concurrency tests (`tests/test_ripcord_api.py`, `tests/test_ripcord_concurrency.py`): a second `POST /api/task`
+  while busy is queued (duplicate deduplicated), both tasks run in order and both results/frames/actions are recorded;
+  `/api/stop` cancels a task even before its coroutine starts, clears the queue, emits a `cancelled` result and never
+  leaves `busy=True`; `/api/stop {"clear_queue": false}` is accepted; `make_observer_provider` creates a separate
+  instance, shares the Go session header and uses the shared pool at OBSERVER priority (31 API/server/concurrency tests)
+- Flight Deck frontend: submitting while a task is running now queues the next task (shows `[queued] #id position N`),
+  the hint line shows the queue count, and `ABORT RUN` clears current + queue
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,

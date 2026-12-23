@@ -1015,13 +1015,13 @@ class Session:
             asyncio.get_running_loop()
         except RuntimeError:
             return
+        from ..ripcord.factory import make_observer_provider
         from ..ripcord.observer import observe_frames
-        from ..ripcord.pool import PRIORITY_OBSERVER, PooledProvider
 
-        primary = getattr(provider, "providers", [provider])[0]
-        base = getattr(primary, "provider", primary)
         pool = getattr(provider, "ripcord_pool", None)
-        observer_provider = PooledProvider(base, pool, PRIORITY_OBSERVER) if pool is not None else base
+        observer_provider = make_observer_provider(
+            self.cfg, pool, base_provider=provider, get_provider_func=get_provider
+        )
         self._observer_task = asyncio.create_task(
             observe_frames(self.board, self.ring, observer_provider, poll_s=0.15, min_interval_s=0.5)
         )

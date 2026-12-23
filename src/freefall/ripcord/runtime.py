@@ -95,6 +95,8 @@ class RipcordRuntime:
         self._observer_stop = None
         self._active_task: asyncio.Task | None = None
         self._active_task_id: str | None = None
+        self._queue: list[dict] = []
+        self._closing = False
         self._started_at: float | None = None
         self._history_dir: str | None = None
 
@@ -115,13 +117,12 @@ class RipcordRuntime:
         from ..clock import SessionClock
         from ..decide import get_decider
         from ..ripcord.board import Blackboard
-        from ..ripcord.factory import make_provider, make_reflector
+        from ..ripcord.factory import make_observer_provider, make_provider, make_reflector
         from ..ripcord.history import HistoryStore
         from ..safety import KillSwitch, SafetyGate, terminal_confirm
         from ..tasks import TaskStore
         from ..telemetry import Telemetry
         from .observer import observe_frames
-        from .pool import PRIORITY_OBSERVER, PooledProvider
 
         cfg = self.cfg
         self.clock = clock = SessionClock()
@@ -236,10 +237,8 @@ class RipcordRuntime:
         )
         self._observer_stop = asyncio.Event()
         if board is not None and use_observer:
-            primary = getattr(provider, "providers", [provider])[0]
-            base = getattr(primary, "provider", primary)
             pool = getattr(provider, "ripcord_pool", None)
-            observer_provider = PooledProvider(base, pool, PRIORITY_OBSERVER) if pool is not None else base
+            observer_provider = make_observer_provider(cfg, pool, base_provider=provider)
             self._observer_task = asyncio.create_task(
                 observe_frames(
                     board,
@@ -289,6 +288,8 @@ class RipcordRuntime:
             "history": self._history_dir is not None,
             "history_dir": self._history_dir,
             "active_task_id": self._active_task_id,
+            "queue": [{"id": str(item["id"]), "text": item["text"]} for item in self._queue],
+            "queue_len": len(self._queue),
             "uptime_s": round(time.time() - self._started_at, 2) if self._started_at else 0.0,
             "events_subscribers": self.bus.subscribers,
             "log_tail": self.printer.lines[-20:] if self.printer is not None else [],
@@ -316,47 +317,73 @@ class RipcordRuntime:
         return [e.to_dict() for e in events]
 
     def submit_task(self, text: str) -> dict:
+        """Start a task, or queue it behind the running one (deduplicated, FIFO)."""
         if not self.started or self.brain is None:
             raise RuntimeError("runtime is not started")
         text = (text or "").strip()
         if not text:
             raise ValueError("task text is empty")
-        if self.busy or (self._active_task is not None and not self._active_task.done()):
-            raise RuntimeError("busy: a task is already running")
-        request = self.tasks.add(text, activate=True)
-        self.brain.note_task_id = request.id
+        running = self.busy or (self._active_task is not None and not self._active_task.done())
+        if running:
+            for pos, item in enumerate(self._queue, start=1):
+                if item["text"] == text:
+                    return {"id": str(item["id"]), "text": text, "state": "queued", "position": pos, "duplicate": True}
+            record = self.tasks.add(text, activate=False)
+            self._queue.append({"id": record.id, "text": text, "queued_at": time.time()})
+            position = len(self._queue)
+            self.bus.publish({"type": "queued", "id": str(record.id), "text": text, "position": position})
+            self.bus.publish({"type": "status", **self.status()})
+            return {"id": str(record.id), "text": text, "state": "queued", "position": position}
+        return self._start_task(text)
+
+    def _start_task(self, text: str, task_id: int | None = None) -> dict:
+        if task_id is None:
+            record = self.tasks.add(text, activate=True)
+            task_id = record.id
+        else:
+            self.tasks.activate(task_id)
+        self.brain.note_task_id = task_id
         self.busy = True
-        self._active_task_id = str(request.id)
-        self.bus.publish({"type": "task", "id": str(request.id), "text": text})
-        self._active_task = asyncio.create_task(self._run_task(text, request.id))
+        self._active_task_id = str(task_id)
+        self.bus.publish({"type": "task", "id": str(task_id), "text": text})
+        self._active_task = asyncio.create_task(self._run_task(text, task_id))
         self.bus.publish({"type": "status", **self.status()})
-        return {"id": str(request.id), "text": text, "state": "working"}
+        return {"id": str(task_id), "text": text, "state": "working"}
+
+    def _start_next(self) -> None:
+        if self._closing or not self._queue:
+            return
+        item = self._queue.pop(0)
+        if self.tasks.get(item["id"]) is None:
+            return
+        self._start_task(item["text"], task_id=item["id"])
 
     async def _run_task(self, text: str, task_id) -> None:
         from ..brain import RunResult
 
         result = None
+        cancelled = False
         try:
             result = await self.brain.run(text)
         except asyncio.CancelledError:
+            cancelled = True
+        except Exception as exc:  # noqa: BLE001
+            result = RunResult("error", error=str(exc)[:300])
+        if result is not None and result.status == "done":
+            try:
+                record = self.tasks.get(task_id)
+                if record is not None and record.status != "done":
+                    self.tasks.done(task_id)
+            except Exception:  # noqa: BLE001
+                pass
+        self.busy = False
+        self._active_task_id = None
+        self._active_task = None
+        if cancelled:
             self.bus.publish(
                 {"type": "result", "task_id": str(task_id), "status": "cancelled", "summary": "stopped by request"}
             )
-            raise
-        except Exception as exc:  # noqa: BLE001
-            result = RunResult("error", error=str(exc)[:300])
-        finally:
-            self.busy = False
-            self._active_task_id = None
-            self.bus.publish({"type": "status", **self.status()})
-        if result is not None:
-            if result.status == "done":
-                try:
-                    record = self.tasks.get(task_id)
-                    if record is not None and record.status != "done":
-                        self.tasks.done(task_id)
-                except Exception:  # noqa: BLE001
-                    pass
+        elif result is not None:
             self.bus.publish(
                 {
                     "type": "result",
@@ -368,17 +395,46 @@ class RipcordRuntime:
                     "commands": result.commands,
                 }
             )
+        self._start_next()
+        self.bus.publish({"type": "status", **self.status()})
 
     async def wait_task(self) -> None:
-        task = self._active_task
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        """Wait until the active task and everything queued behind it has finished."""
+        while True:
+            task = self._active_task
+            if task is None or task.done():
+                if not self._queue:
+                    return
+            if task is not None and not task.done():
+                await asyncio.gather(task, return_exceptions=True)
+            await asyncio.sleep(0.01)
 
-    async def stop(self) -> dict:
+    async def stop(self, *, clear_queue: bool = True) -> dict:
+        if clear_queue and self._queue:
+            removed = list(self._queue)
+            self._queue.clear()
+            for item in removed:
+                self.bus.publish({"type": "queue_clear", "id": str(item["id"])})
         task = self._active_task
-        if task is not None and not task.done():
-            task.cancel()
+        task_id = self._active_task_id
+        if task is not None:
+            if not task.done():
+                task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if self._active_task is task:
+                # The coroutine was cancelled before its first step, so its own
+                # cleanup never ran: reset the runtime state here.
+                self.busy = False
+                self._active_task = None
+                self._active_task_id = None
+                self.bus.publish(
+                    {"type": "result", "task_id": str(task_id), "status": "cancelled", "summary": "stopped by request"}
+                )
+                self._start_next()
+        if clear_queue and self._queue:
+            self._queue.clear()
+        if not clear_queue and self._active_task is None:
+            self._start_next()
         if self.executor is not None:
             self.executor.release_all()
         self.bus.publish({"type": "status", **self.status()})
@@ -387,7 +443,8 @@ class RipcordRuntime:
     async def close(self) -> None:
         if not self.started and self.brain is None:
             return
-        await self.stop()
+        self._closing = True
+        await self.stop(clear_queue=True)
         if self._observer_task is not None:
             if self._observer_stop is not None:
                 self._observer_stop.set()

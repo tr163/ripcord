@@ -479,6 +479,7 @@ kbd {
 
 .line.observer { color: var(--ok); }
 .line.reflector { color: var(--accent-2); }
+.line.queued { color: var(--info); }
 .line.task-line { color: var(--accent); }
 .line.say { color: #ffe1b8; }
 .line.error { color: #ff7b8e; background: rgba(255, 59, 92, 0.07); padding-left: 8px; border-left: 2px solid var(--danger); }

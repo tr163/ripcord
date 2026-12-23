@@ -18,6 +18,7 @@ class FakeRuntime:
         self.busy = False
         self.submitted = []
         self.stop_calls = 0
+        self.stop_flags = []
 
     def status(self):
         return {"started": True, "busy": self.busy, "provider": "fake:demo", "dry_run": True}
@@ -29,16 +30,17 @@ class FakeRuntime:
         return [{"kind": "action", "query": query}]
 
     def submit_task(self, text):
-        if self.busy:
-            raise RuntimeError("busy: a task is already running")
         if not text.strip():
             raise ValueError("task text is empty")
+        if self.busy:
+            return {"id": "t2", "text": text.strip(), "state": "queued", "position": 1}
         self.submitted.append(text.strip())
         self.busy = True
         return {"id": "t1", "text": text.strip(), "state": "working"}
 
-    async def stop(self):
+    async def stop(self, *, clear_queue: bool = True):
         self.stop_calls += 1
+        self.stop_flags.append(clear_queue)
         self.busy = False
         return self.status()
 
@@ -69,13 +71,17 @@ def test_api_status_board_history_task_and_stop():
         r = client.post("/api/task", json={"text": " open settings "})
         assert r.status_code == 202 and r.json() == {"id": "t1", "text": "open settings", "state": "working"}
         assert fake.submitted == ["open settings"]
-        assert client.post("/api/task", json={"text": "x"}).status_code == 409  # busy
+        queued = client.post("/api/task", json={"text": "queued task"})
+        assert queued.status_code == 202 and queued.json()["state"] == "queued" and queued.json()["position"] == 1
         assert client.post("/api/task", json={}).status_code == 400
         assert client.post("/api/task", content=b"not-json").status_code == 400
         fake.busy = False
         assert client.post("/api/task", json={"text": "  "}).status_code == 400
         s = client.post("/api/stop")
-        assert s.status_code == 200 and fake.stop_calls == 1
+        assert s.status_code == 200 and fake.stop_calls == 1 and fake.stop_flags == [True]
+        s2 = client.post("/api/stop", json={"clear_queue": False})
+        assert s2.status_code == 200 and fake.stop_flags[-1] is False
+        assert client.post("/api/stop", json={"clear_queue": "nope"}).status_code == 400
         missing = client.get("/api/nope")
         assert missing.status_code == 404 and missing.json() == {"error": "not found"}
 
@@ -129,31 +135,63 @@ def test_runtime_runs_two_tasks_and_publishes_events(tmp_path, monkeypatch):
         )
         info = runtime.submit_task("first")
         assert info["state"] == "working" and runtime.status()["busy"] is True
-        with pytest.raises(RuntimeError, match="busy"):
-            runtime.submit_task("second")
+        queued = runtime.submit_task("second")
+        assert queued["state"] == "queued" and queued["position"] == 1
+        duplicate = runtime.submit_task("second")
+        assert duplicate["duplicate"] is True and duplicate["id"] == queued["id"]
+        assert runtime.status()["queue_len"] == 1
+        assert runtime.status()["queue"] == [{"id": queued["id"], "text": "second"}]
         await runtime.wait_task()
-        assert runtime.status()["busy"] is False
+        assert runtime.status()["busy"] is False and runtime.status()["queue_len"] == 0
         events = []
         while not q.empty():
             events.append(q.get_nowait())
         kinds = [e["type"] for e in events]
-        assert "task" in kinds and "log" in kinds and "result" in kinds
-        result = [e for e in events if e["type"] == "result"][-1]
-        assert result["status"] == "done" and result["summary"] == "one ok"
-        assert runtime.board_dict()["task"] == "first"
-        assert [a["line"] for a in runtime.board_dict()["actions"]] == ["click 10 10", 'done "one ok"']
-        assert len(runtime.history_events(kinds=["frame"])) == 1
-        assert runtime.history_events(kinds=["action"])[-1]["data"]["line"] == 'done "one ok"'
+        assert "queued" in kinds and "log" in kinds and "task" in kinds and "result" in kinds
+        results = [e for e in events if e["type"] == "result"]
+        assert [(r["status"], r["summary"]) for r in results] == [("done", "one ok"), ("done", "two ok")]
+        tasks = [e for e in events if e["type"] == "task"]
+        assert [t["text"] for t in tasks] == ["first", "second"]
+        assert runtime.board_dict()["task"] == "second"
+        assert [a["line"] for a in runtime.board_dict()["actions"]][-1] == 'done "two ok"'
+        assert len(runtime.history_events(kinds=["frame"])) == 2
+        action_lines = [e["data"]["line"] for e in runtime.history_events(kinds=["action"])]
+        assert action_lines[-3:] == ["click 10 10", 'done "one ok"', 'done "two ok"']
         assert runtime.status()["history"] is True
-
-        runtime.submit_task("second")
-        await runtime.wait_task()
-        while not q.empty():
-            events.append(q.get_nowait())
-        result2 = [e for e in events if e["type"] == "result"][-1]
-        assert result2["status"] == "done" and result2["summary"] == "two ok"
         await runtime.close()
         assert runtime.started is False
+
+    asyncio.run(go())
+
+
+def test_runtime_stop_cancels_active_task_and_clears_queue(tmp_path, monkeypatch):
+    script = "click 10 10\n" + "x" * 120 + '\ndone "slow"\n'
+    provider = FakeProvider(script=[script, 'done "never"\n'], chunk=4, delay_s=0.05)
+    monkeypatch.setattr("freefall.ripcord.factory.get_provider", lambda spec, cfg: provider)
+    cfg = Config(provider="fake:demo", decider="fake", stt="fake", data_dir=str(tmp_path), max_turns=2)
+    runtime = RipcordRuntime(cfg, live=False, no_tap=True, use_capture=False)
+
+    async def go():
+        await runtime.start()
+        q = runtime.bus.subscribe()
+        runtime.ring.push(
+            Frame(b"\xff\xd8jpeg", 1280, 831, runtime.clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0))
+        )
+        runtime.submit_task("slow task")
+        runtime.submit_task("queued task")
+        assert runtime.status()["queue_len"] == 1
+        status = await runtime.stop()  # clear_queue defaults to True
+        assert status["busy"] is False and status["queue_len"] == 0
+        await runtime.wait_task()
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        assert "queue_clear" in [e["type"] for e in events]
+        results = [e for e in events if e["type"] == "result"]
+        assert results and results[-1]["status"] == "cancelled"
+        tasks = [e for e in events if e["type"] == "task"]
+        assert [t["text"] for t in tasks] == ["slow task"]  # queued task never started
+        await runtime.close()
 
     asyncio.run(go())
 

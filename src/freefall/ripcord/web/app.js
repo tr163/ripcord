@@ -70,6 +70,7 @@
     if (/^gate:|^step_done/.test(raw)) return 'gate';
     if (/^observer/.test(raw)) return 'observer';
     if (/^reflector/.test(raw)) return 'reflector';
+    if (/^queued|^\[queued\]/.test(raw)) return 'queued';
     if (/^task:/.test(raw)) return 'task-line';
     if (/^result:/.test(raw)) return 'result-line';
     if (/^say:/.test(raw)) return 'say';
@@ -135,11 +136,13 @@
       `${s.model || ''}${hedge}  ·  OBS ${s.observer ? 'ON' : 'OFF'} · REF ${s.reflector ? 'ON' : 'OFF'} · HIST ${s.history ? 'ON' : 'OFF'}`;
     $('uptime').textContent = fmtUptime(s.uptime_s);
 
-    sendBtn.disabled = state.busy;
-    stopBtn.disabled = !state.busy;
+    const queueLen = Array.isArray(s.queue) ? s.queue.length : 0;
+    sendBtn.disabled = !state.started;
+    stopBtn.disabled = !state.busy && queueLen === 0;
+    const queueNote = queueLen ? ` · ${queueLen} queued` : '';
     $('hintLine').textContent = state.busy
-      ? 'Executing — planner commands stream live; ABORT stops the run.'
-      : 'Planner commands stream line-by-line. Reflector verdicts feed the next planner turn.';
+      ? `Executing${queueNote} — commands stream live; ABORT stops the current run and clears the queue.`
+      : (queueLen ? `${queueLen} queued — starting next…` : 'Planner commands stream line-by-line. Submit while busy to queue the next task.');
 
     if (state.firstStatus && Array.isArray(s.log_tail) && s.log_tail.length && !transcript.querySelector('.task-card')) {
       s.log_tail.slice(-6).forEach((line) => addLog(line, { force: true, muted: true }));
@@ -284,7 +287,7 @@
   function applyBusyFromEvent(busy) {
     state.busy = busy;
     document.body.classList.toggle('busy', busy);
-    sendBtn.disabled = busy;
+    sendBtn.disabled = !state.started;
     stopBtn.disabled = !busy;
   }
 
@@ -300,6 +303,13 @@
         addTask(ev);
         applyBusyFromEvent(true);
         refreshBoard();
+        break;
+      case 'queued':
+        addLog(`[queued] #${ev.id} position ${ev.position} — ${ev.text || ''}`);
+        refreshStatus();
+        break;
+      case 'queue_clear':
+        addLog(`[queue] cleared #${ev.id}`);
         break;
       case 'result':
         addResult(ev);
@@ -348,15 +358,13 @@
     }
   });
 
+  let submitting = false;
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
-    if (state.busy) {
-      showToast('Busy — abort the current run or wait for it to finish first.');
-      return;
-    }
-    sendBtn.disabled = true;
+    if (!text || submitting) return;
+    submitting = true;
     try {
       const response = await fetch('/api/task', {
         method: 'POST',
@@ -367,19 +375,21 @@
       try { data = await response.json(); } catch (err) { /* ignore */ }
       if (!response.ok) {
         showToast(data.error || `Request failed (${response.status})`);
-        sendBtn.disabled = state.busy;
         return;
       }
       input.value = '';
       autoGrow();
-      clearBoot();
-      if (!state.connected) {
+      if (data.state === 'queued') {
+        showToast(data.duplicate ? `Already queued (#${data.id})` : `Queued #${data.id} at position ${data.position}`);
+      } else if (!state.connected) {
+        clearBoot();
         addTask({ text });
         applyBusyFromEvent(true);
       }
     } catch (err) {
       showToast('Control API unreachable — is `ripcord api` still running?');
-      sendBtn.disabled = state.busy;
+    } finally {
+      submitting = false;
     }
   });
 

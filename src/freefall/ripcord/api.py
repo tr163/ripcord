@@ -7,8 +7,9 @@ Endpoints (all on 127.0.0.1 by default):
   GET  /api/status          runtime/mode/provider/busy/observer/reflector/history/log tail
   GET  /api/board           shared blackboard snapshot (frame/observation/actions/reflection)
   GET  /api/history         ?kind=action,observation&last=20&text=... (needs --history)
-  POST /api/task            {"text": "..."} -> 202 {"id", "text", "state"}; 409 when busy
-  POST /api/stop            cancel the running task and release input
+  POST /api/task            {"text": "..."} -> 202 {"id", "text", "state": "working"|"queued"};
+                            while busy the task is queued FIFO (duplicates deduplicated)
+  POST /api/stop            cancel the running task; {"clear_queue": false} keeps queued tasks running next
   GET  /api/events          text/event-stream of bus events (log/task/result/observer/status)
 """
 
@@ -129,7 +130,19 @@ def create_app(runtime) -> Starlette:
         return JSONResponse(started, status_code=202)
 
     async def stop(request: Request):
-        status_after = await runtime.stop()
+        clear_queue = True
+        raw = await request.body()
+        if raw.strip():
+            try:
+                body = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                return JSONResponse({"error": "body must be JSON"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+            clear_queue = body.get("clear_queue", True)
+            if not isinstance(clear_queue, bool):
+                return JSONResponse({"error": "clear_queue must be boolean"}, status_code=400)
+        status_after = await runtime.stop(clear_queue=clear_queue)
         return JSONResponse(status_after)
 
     async def events(request: Request):

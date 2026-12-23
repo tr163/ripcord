@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from freefall.config import load_config
+from freefall.config import Config, load_config
 from freefall.providers.base import ProviderError
 from freefall.ripcord import factory
 from freefall.ripcord.hedge import HedgedProvider
@@ -295,6 +295,29 @@ def test_make_provider_wraps_with_hedge_and_dedupes(monkeypatch):
     h = factory.make_provider(cfg)
     assert isinstance(h, HedgedProvider)
     assert made == ["p:1", "opencode-go:deepseek-v4.1-flash-fast", "q:2"]
+
+
+def test_make_observer_provider_uses_separate_instance_shares_session_and_pool():
+    class P:
+        def __init__(self, name, session_id):
+            self.name = name
+            self.session_id = session_id
+
+    made = []
+
+    def fake_get(spec, cfg):
+        made.append(spec)
+        return P("observer", "fresh")
+
+    base = P("planner", "shared-session")
+    pool = RequestPool(max_inflight=3)
+    cfg = Config(provider="opencode-go:deepseek-v4.1-flash-fast")
+    obs = factory.make_observer_provider(cfg, pool, base_provider=base, get_provider_func=fake_get)
+    assert isinstance(obs, PooledProvider) and obs.priority == PRIORITY_OBSERVER and obs.pool is pool
+    assert obs.provider is not base and obs.provider.session_id == "shared-session"
+    assert made == ["opencode-go:deepseek-v4.1-flash-fast"]
+    raw = factory.make_observer_provider(cfg, None, base_provider=base, get_provider_func=fake_get)
+    assert raw is not base and raw.session_id == "shared-session"
 
 
 def test_config_reads_hedge_list_from_explicit_file(tmp_path):

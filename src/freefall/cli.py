@@ -1091,16 +1091,11 @@ async def _run_async(args, cfg: Config) -> int:
         nonlocal observer_task
         if board is None or observer_task is not None:
             return
+        from .ripcord.factory import make_observer_provider
         from .ripcord.observer import observe_frames
-        from .ripcord.pool import PRIORITY_OBSERVER, PooledProvider
 
-        primary = getattr(provider, "providers", [provider])[0]
-        observer_base = getattr(primary, "provider", primary)
         pool = getattr(provider, "ripcord_pool", None)
-        if pool is not None:
-            observer_provider = PooledProvider(observer_base, pool, PRIORITY_OBSERVER)
-        else:
-            observer_provider = observer_base
+        observer_provider = make_observer_provider(cfg, pool, base_provider=provider)
         observer_task = asyncio.create_task(
             observe_frames(
                 board,

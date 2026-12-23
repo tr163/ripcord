@@ -36,6 +36,35 @@ def make_provider(cfg, *, get_provider_func=None):
     return result
 
 
+def _copy_session_id(target, source) -> None:
+    """Share the OpenCode Go x-opencode-session header for prompt-cache hits."""
+    base = source
+    hops = 0
+    while base is not None and not hasattr(base, "session_id") and hops < 5:
+        base = base.providers[0] if getattr(base, "providers", None) else getattr(base, "provider", None)
+        hops += 1
+    if base is not None and hasattr(base, "session_id") and hasattr(target, "session_id"):
+        target.session_id = base.session_id
+
+
+def make_observer_provider(cfg, pool=None, *, base_provider=None, get_provider_func=None):
+    """Build a dedicated provider instance for the background Observer.
+
+    Sharing the planner's provider object would race on its per-stream
+    `timing`/`last_usage` fields when both stream concurrently; a separate
+    instance (same model, same session header for cache hits) avoids that.
+    """
+    from .pool import PRIORITY_OBSERVER, PooledProvider
+
+    lookup = get_provider_func or get_provider
+    observer = lookup(cfg.provider, copy.copy(cfg))
+    if base_provider is not None:
+        _copy_session_id(observer, base_provider)
+    if pool is not None:
+        return PooledProvider(observer, pool, PRIORITY_OBSERVER)
+    return observer
+
+
 def make_reflector(cfg, board=None, *, base_provider=None, get_provider_func=None):
     """Build the low-thinking Reflector provider (reasoning_effort='low').
 
@@ -48,11 +77,5 @@ def make_reflector(cfg, board=None, *, base_provider=None, get_provider_func=Non
     low_cfg = copy.copy(cfg)
     low_cfg.reasoning_effort = "low"
     low = lookup(cfg.provider, low_cfg)
-    base = base_provider
-    hops = 0
-    while base is not None and not hasattr(base, "session_id") and hops < 5:
-        base = base.providers[0] if getattr(base, "providers", None) else getattr(base, "provider", None)
-        hops += 1
-    if base is not None and hasattr(base, "session_id") and hasattr(low, "session_id"):
-        low.session_id = base.session_id
+    _copy_session_id(low, base_provider)
     return PostActionReflector(low, board)
