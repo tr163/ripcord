@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Ripcord · Flight Deck</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230a0d10'/%3E%3Cpath d='M16 4v24M10 10l6 4 6-4M10 18l6 4 6-4' stroke='%23ff5a1f' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div class="noise" aria-hidden="true"></div>
+  <div class="shell">
+    <header class="topbar reveal" style="--d:.05s">
+      <div class="brand">
+        <svg class="cord" viewBox="0 0 42 62" aria-hidden="true">
+          <path d="M21 3v56" />
+          <path d="M9 14l12 8 12-8" />
+          <path d="M9 25l12 8 12-8" />
+          <path d="M9 36l12 8 12-8" />
+          <circle cx="21" cy="4" r="3.2" />
+        </svg>
+        <div class="brand-text">
+          <span class="eyebrow">DESKTOP AGENT CONTROL · LOCAL</span>
+          <h1>RIPCORD <em>//</em> FLIGHT DECK</h1>
+        </div>
+      </div>
+      <div class="status-rail">
+        <div class="pill mode" id="modePill" title="Execution mode">DRY RUN</div>
+        <div class="pill state" id="statePill" title="Runtime state">
+          <i class="dot" aria-hidden="true"></i><span id="stateText">OFFLINE</span>
+        </div>
+        <div class="readout">
+          <span class="k">MODEL</span>
+          <span class="v" id="modelName" title="">—</span>
+        </div>
+        <div class="readout">
+          <span class="k">UPTIME</span>
+          <span class="v mono" id="uptime">00:00</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="deck">
+      <section class="panel stream-panel reveal" style="--d:.14s" aria-label="Mission stream">
+        <div class="panel-head">
+          <div class="title-group"><span class="index">01</span><h2>MISSION STREAM</h2></div>
+          <div class="head-actions">
+            <span class="conn" id="conn" title="SSE connection"><i></i><span id="connText">LINK</span></span>
+            <button class="ghost" id="clearBtn" type="button" title="Clear local transcript">CLEAR</button>
+          </div>
+        </div>
+
+        <div class="transcript" id="transcript" role="log" aria-live="polite" aria-label="Task transcript and planner logs">
+          <div class="boot-card" id="bootCard">
+            <div class="boot-glyph" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <div>
+              <p class="boot-title">SYSTEM READY</p>
+              <p class="boot-copy">
+                Type a task below. The fast planner streams one command per line; the Observer feeds the shared board;
+                the low-thinking Reflector verifies each batch. Every line you see here is a live event from the local runtime.
+              </p>
+              <p class="boot-keys"><kbd>Enter</kbd> launch <span>·</span> <kbd>Shift</kbd>+<kbd>Enter</kbd> newline <span>·</span> <kbd>Esc</kbd> clear input</p>
+            </div>
+          </div>
+        </div>
+
+        <form class="composer" id="taskForm" autocomplete="off">
+          <span class="prompt-glyph" aria-hidden="true">›</span>
+          <label for="taskInput" class="sr-only">Task</label>
+          <textarea id="taskInput" rows="1" maxlength="2000" placeholder="Give Ripcord a task…" spellcheck="false"></textarea>
+          <button type="submit" class="send" id="sendBtn">
+            <span>LAUNCH</span><kbd>↵</kbd>
+          </button>
+        </form>
+        <div class="composer-foot">
+          <span id="hintLine">Planner commands stream line-by-line. Reflector verdicts feed the next planner turn.</span>
+          <button type="button" class="stop" id="stopBtn" disabled title="Cancel the running task">
+            <i aria-hidden="true"></i><span>ABORT RUN</span>
+          </button>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="panel board-panel reveal" style="--d:.22s" aria-label="Telemetry">
+          <div class="panel-head">
+            <div class="title-group"><span class="index">02</span><h2>TELEMETRY</h2></div>
+            <button class="ghost" id="boardRefresh" type="button" title="Refresh board snapshot">SYNC</button>
+          </div>
+          <div class="telemetry-grid">
+            <div class="cell wide">
+              <span class="k">ACTIVE TASK</span>
+              <p id="boardTask">—</p>
+            </div>
+            <div class="cell">
+              <span class="k">FRAME</span>
+              <p id="boardFrame" class="mono">—</p>
+            </div>
+            <div class="cell">
+              <span class="k">BOARD</span>
+              <p id="boardVersion" class="mono">v0</p>
+            </div>
+          </div>
+          <div class="subblock">
+            <h3><span class="tick"></span>OBSERVER</h3>
+            <p id="obsSummary" class="muted">No observation yet.</p>
+            <div id="obsChanges" class="chips"></div>
+          </div>
+          <div class="subblock">
+            <h3><span class="tick"></span>RECENT ACTIONS</h3>
+            <ol id="actionList" class="action-list"><li class="empty">No actions queued.</li></ol>
+          </div>
+          <div class="subblock reflector" id="reflectionBox">
+            <h3><span class="tick"></span>REFLECTOR</h3>
+            <p id="reflectionText" class="muted">No verdict yet.</p>
+          </div>
+        </section>
+
+        <section class="panel history-panel reveal" style="--d:.3s" aria-label="Archive">
+          <div class="panel-head">
+            <div class="title-group"><span class="index">03</span><h2>ARCHIVE</h2></div>
+            <div class="filters" role="group" aria-label="Filter archive">
+              <button class="filter active" data-kind="" type="button">ALL</button>
+              <button class="filter" data-kind="action" type="button">ACT</button>
+              <button class="filter" data-kind="reflection" type="button">REF</button>
+            </div>
+          </div>
+          <ol id="historyList" class="history-list"><li class="empty">No archived events yet.</li></ol>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="foot reveal" style="--d:.38s">
+      <span>RIPCORD // LOCAL CONTROL API</span>
+      <span id="footModel" class="mono">—</span>
+      <span>127.0.0.1 · SSE</span>
+    </footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

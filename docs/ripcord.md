@@ -22,7 +22,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
 | **Server sessions** (`freefall serve --observer --history`): pooled/hedged provider, per-session board/history, background Observer | `src/freefall/server/session.py`, `cli.py` |
 | **Automatic Reflector** (`--reflector` on `run`/`serve`, config `ripcord_reflector`) after each action batch | `src/freefall/brain/loop.py`, `ripcord/factory.py`, `cli.py`, `server/session.py` |
-| **Local control API** (`ripcord api`): persistent `RipcordRuntime`, HTTP + SSE endpoints for the desktop GUI | `src/freefall/ripcord/runtime.py`, `api.py`, `cli.py` |
+| **Local control API + Flight Deck GUI** (`ripcord api` / `ripcord gui`): `RipcordRuntime`, HTTP + SSE endpoints, single-page frontend in Edge app window | `src/freefall/ripcord/runtime.py`, `api.py`, `web/index.html`, `web/app.css`, `web/app.js`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -266,6 +266,40 @@ ripcord> /quit
 - Implementation: `src/freefall/ripcord/chat.py` (`chat_loop`, injectable `read_line` for tests) +
   `freefall.cli.normalize_argv(["chat", ...]) -> ["run", ..., "--chat"]`; tests in `tests/test_ripcord_chat.py`
 
+## Flight Deck desktop GUI (`ripcord gui`)
+
+```powershell
+.\.venv\Scripts\ripcord.exe gui --provider opencode-go:deepseek-v4.1-flash-fast `
+  --observer --reflector --history --dry-run
+```
+
+`ripcord gui` is `ripcord api --open-ui`: it starts the local control API, then opens
+`http://127.0.0.1:8791/` in a standalone **Edge app window** (`msedge --app=... --window-size=1440,920`, falls back to
+the default browser). Everything is served locally from `src/freefall/ripcord/web/` — no CDN, no extra Python
+dependencies.
+
+**Design** — "Flight Deck" instrument-panel aesthetic: graphite/navy grid background + grain, safety-orange accents,
+condensed display type (Bahnschrift) + Cascadia mono telemetry, clipped panel corners, HUD indices (01/02/03),
+staggered load reveal, pulsing status dots, live-line animations, reduced-motion support.
+
+**Layout**
+- Header: RIP CORD mark, mode pill (`DRY RUN` / `LIVE INPUT`), state pill (`READY` / `EXECUTING` / `OFFLINE`),
+  model/provider chip, live uptime
+- **01 MISSION STREAM**: transcript of task cards, colour-coded planner lines (`cmd`, `gate`, observer, reflector,
+  errors), result cards (`DONE` / `ERROR` / `MAX TURNS` …), multi-line composer (Enter launch, Shift+Enter newline,
+  Esc clear), `CLEAR`, live SSE link indicator, `ABORT RUN` (POST `/api/stop`)
+- **02 TELEMETRY**: active task, current frame mark (`1280×720 #seq`), board version, Observer summary + change chips,
+  recent actions (last 6, FAIL highlighted), Reflector verdict (complete/continue/blocked + next plan)
+- **03 ARCHIVE**: history events (ALL / ACT / REF filters) with timestamps and compact summaries, refreshed after
+  results
+- Toast errors for busy/bad requests/unreachable API; offline state disables controls
+
+**Frontend files** (`src/freefall/ripcord/web/`, packaged via `[tool.setuptools.package-data] "freefall.ripcord" = ["web/*"]`):
+- `index.html` — semantic layout + accessible log region (`role="log"`, `aria-live`)
+- `app.css` — theme tokens, panels, animations, responsive breakpoints (1080px / 620px)
+- `app.js` — connects to `/api/events` (EventSource with reconnect), polls `/api/status`, drives
+  `/api/task`, `/api/stop`, `/api/board`, `/api/history`; all dynamic text uses `textContent`
+
 ## Local control API (`ripcord api`, backend for the desktop GUI)
 
 ```powershell
@@ -350,7 +384,11 @@ Recorded runs (2026-12-24):
   `/api/status` started/not busy, `POST /api/task {"text":"hello api"}` → 202, `/api/board` showed the task + 5
   actions + 1280-wide frame, `/api/history?kind=action&last=1` returned the final `done` line, `/api/stop` returned
   `busy=false`; `tests/test_ripcord_api.py` (HTTP endpoints, 202/409/400, SSE status/events/heartbeat/unsubscribe,
-  persistent two-task runtime with history) passes
+  persistent two-task runtime with history, `/` + `/assets/app.css` + `/assets/app.js` served) passes
+- Flight Deck GUI verified in a real Edge app window on Windows (`ripcord.exe gui --provider fake:demo --dry-run
+  --history --port 8793`): window titled "Ripcord · Flight Deck", screenshot confirmed the layout, then a task posted
+  while the window was open streamed into the transcript (TASK card → `cmd` lines → DONE card), TELEMETRY showed task,
+  frame `1280×720 #144`, board `v14` and 6 recent actions, and ARCHIVE refreshed with the new ACTION/TASK/FRAME rows
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,
@@ -368,8 +406,7 @@ Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
-- **Desktop GUI frontend** on top of `ripcord api` (Edge `--app` window: chat view, live log/SSE, status, start/stop,
-  history/board panels)
+- GUI extras: settings dialog (provider/model/flags), frame thumbnail preview from archived JPEGs, voice button
 - Chat window voice input / live microphone hotkeys (current chat is text-only, one task per line)
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and

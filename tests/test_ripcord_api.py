@@ -46,7 +46,12 @@ def test_api_status_board_history_task_and_stop():
     fake = FakeRuntime()
     app = create_app(fake)
     with TestClient(app) as client:
-        assert client.get("/").status_code == 200
+        index = client.get("/")
+        assert index.status_code == 200 and "Ripcord" in index.text and "MISSION STREAM" in index.text
+        css = client.get("/assets/app.css")
+        assert css.status_code == 200 and "text/css" in css.headers["content-type"] and "--accent" in css.text
+        js = client.get("/assets/app.js")
+        assert js.status_code == 200 and "javascript" in js.headers["content-type"] and "EventSource" in js.text
         r = client.get("/api/status")
         assert r.status_code == 200 and r.json()["provider"] == "fake:demo"
         b = client.get("/api/board")

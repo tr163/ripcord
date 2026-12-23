@@ -96,7 +96,10 @@ def test_chat_loop_history_off_message(tmp_path):
 
 def test_chat_argv_redirect_and_flag():
     assert normalize_argv(["chat", "--provider", "x:y"]) == ["run", "--provider", "x:y", "--chat"]
+    assert normalize_argv(["gui", "--port", "8793"]) == ["api", "--port", "8793", "--open-ui"]
     assert normalize_argv(["run", "--text", "hi"]) == ["run", "--text", "hi"]
     assert normalize_argv(["doctor"]) == ["doctor"]
     args = build_parser().parse_args(["run", "--chat"])
     assert args.chat is True
+    gui = build_parser().parse_args(normalize_argv(["gui"]))
+    assert gui.cmd == "api" and gui.open_ui is True

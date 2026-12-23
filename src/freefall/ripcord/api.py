@@ -1,7 +1,9 @@
 """Local HTTP + SSE control API for the Ripcord desktop GUI (and scripts).
 
 Endpoints (all on 127.0.0.1 by default):
-  GET  /                    tiny landing page (the future GUI will live here)
+  GET  /                    Flight Deck GUI (single-page app, no external CDN)
+  GET  /assets/app.css      GUI stylesheet
+  GET  /assets/app.js       GUI script (SSE + control API client)
   GET  /api/status          runtime/mode/provider/busy/observer/reflector/history/log tail
   GET  /api/board           shared blackboard snapshot (frame/observation/actions/reflection)
   GET  /api/history         ?kind=action,observation&last=20&text=... (needs --history)
@@ -14,19 +16,57 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+import webbrowser
+from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-LANDING = """<!doctype html><meta charset="utf-8"><title>Ripcord API</title>
-<body style="font-family:system-ui;background:#0f172a;color:#e2e8f0;padding:2rem">
-<h1>Ripcord control API</h1>
-<p>Backend is running. Endpoints: <code>/api/status</code>, <code>/api/board</code>,
-<code>/api/history</code>, <code>/api/task</code> (POST), <code>/api/stop</code> (POST),
-<code>/api/events</code> (SSE).</p>
-</body>"""
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+def _asset(name: str, media_type: str) -> FileResponse:
+    return FileResponse(WEB_DIR / name, media_type=media_type, headers={"Cache-Control": "no-cache"})
+
+
+def _edge_binary() -> str | None:
+    candidates = [
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def open_app_window(url: str, width: int = 1440, height: int = 920) -> str:
+    """Open the GUI as a standalone browser app window when possible; returns how."""
+    edge = _edge_binary()
+    if edge and sys.platform == "win32":
+        try:
+            subprocess.Popen(
+                [edge, f"--app={url}", f"--window-size={width},{height}", "--no-first-run"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return "edge-app"
+        except OSError:
+            pass
+    if sys.platform == "darwin":
+        try:
+            subprocess.Popen(["open", "-na", "Microsoft Edge", "--args", f"--app={url}"], stdout=subprocess.DEVNULL)
+            return "edge-app"
+        except OSError:
+            pass
+    webbrowser.open(url)
+    return "browser"
 
 
 async def event_stream(runtime, *, heartbeat_s: float = 15.0):
@@ -48,7 +88,13 @@ async def event_stream(runtime, *, heartbeat_s: float = 15.0):
 
 def create_app(runtime) -> Starlette:
     async def index(request: Request):
-        return HTMLResponse(LANDING)
+        return _asset("index.html", "text/html; charset=utf-8")
+
+    async def app_css(request: Request):
+        return _asset("app.css", "text/css; charset=utf-8")
+
+    async def app_js(request: Request):
+        return _asset("app.js", "application/javascript; charset=utf-8")
 
     async def status(request: Request):
         return JSONResponse(runtime.status())
@@ -99,6 +145,8 @@ def create_app(runtime) -> Starlette:
     return Starlette(
         routes=[
             Route("/", index),
+            Route("/assets/app.css", app_css),
+            Route("/assets/app.js", app_js),
             Route("/api/status", status),
             Route("/api/board", board),
             Route("/api/history", history),
@@ -110,9 +158,20 @@ def create_app(runtime) -> Starlette:
     )
 
 
-async def serve(runtime, host: str = "127.0.0.1", port: int = 8791) -> None:
+async def serve(runtime, host: str = "127.0.0.1", port: int = 8791, *, open_ui: bool = False) -> None:
     import uvicorn
 
     app = create_app(runtime)
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
-    await server.serve()
+    if not open_ui:
+        await server.serve()
+        return
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started or task.done():
+            break
+        await asyncio.sleep(0.05)
+    shown_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    url = f"http://{shown_host}:{port}/"
+    print(f"Flight Deck frontend: {open_app_window(url)} -> {url}", flush=True)
+    await task

@@ -1368,7 +1368,7 @@ def cmd_api(args) -> int:
             flush=True,
         )
         try:
-            await serve(runtime, host=args.host, port=args.port)
+            await serve(runtime, host=args.host, port=args.port, open_ui=bool(getattr(args, "open_ui", False)))
         finally:
             await runtime.close()
 
@@ -1795,6 +1795,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--runs-dir")
     a.add_argument("--no-tap", action="store_true", help="disable the Esc/user-input hook")
     a.add_argument("--no-capture", action="store_true", help="skip screen capture (test harness)")
+    a.add_argument("--open-ui", action="store_true", help="open the Flight Deck GUI in an Edge app window")
     mode = a.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="plan commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real mouse/keyboard input")
@@ -2173,12 +2174,16 @@ def cmd_mcp(args):
 
 
 def normalize_argv(argv: list[str]) -> list[str]:
-    """`ripcord chat ...` / `freefall chat ...` -> the run parser with --chat."""
+    """`ripcord chat ...` -> `run ... --chat`; `ripcord gui ...` -> `api ... --open-ui`."""
     args = list(argv)
     if args and args[0] == "chat":
         args = ["run", *args[1:]]
         if "--chat" not in args:
             args.append("--chat")
+    elif args and args[0] == "gui":
+        args = ["api", *args[1:]]
+        if "--open-ui" not in args:
+            args.append("--open-ui")
     return args
 
 
