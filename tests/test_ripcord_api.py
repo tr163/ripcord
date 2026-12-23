@@ -196,6 +196,54 @@ def test_runtime_auto_continues_long_task_after_segment_budget(tmp_path, monkeyp
     asyncio.run(go())
 
 
+def test_runtime_auto_continues_after_stuck_and_resets_repeat_state(tmp_path, monkeypatch):
+    from freefall.brain import RunResult
+
+    provider = FakeProvider()
+    monkeypatch.setattr("freefall.ripcord.factory.get_provider", lambda spec, cfg: provider)
+    cfg = Config(provider="fake:demo", decider="fake", stt="fake", data_dir=str(tmp_path), max_turns=3)
+    runtime = RipcordRuntime(cfg, live=False, no_tap=True, use_capture=False, max_continuations=1)
+
+    class FakeBrain:
+        def __init__(self):
+            self.feedback = []
+            self.feedback_seen = []
+            self.calls = 0
+            self._prev_actions = ["click 900 900"]
+            self._repeat_streak = 2
+            self._prev_done = True
+            self.note_task_id = None
+
+        async def run(self, text):
+            self.calls += 1
+            self.feedback_seen.append(list(self.feedback))
+            if self.calls == 1:
+                return RunResult("stuck", error="skipped a third attempt at the same actions: click 900 900", turns=3, commands=4)
+            return RunResult("done", summary="recovered", turns=2, commands=3)
+
+    async def go():
+        await runtime.start()
+        fake = FakeBrain()
+        runtime.brain = fake
+        q = runtime.bus.subscribe()
+        assert runtime.submit_task("recover me")["state"] == "working"
+        await runtime.wait_task()
+        assert fake.calls == 2
+        assert fake._prev_actions == [] and fake._repeat_streak == 0 and fake._prev_done is False
+        assert any("previous attempt was stopped" in line for line in fake.feedback_seen[1])
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        cont = next(e for e in events if e["type"] == "continuing")
+        assert cont["reason"] == "stuck" and cont["segment"] == 2 and cont["max_segments"] == 2
+        results = [e for e in events if e["type"] == "result"]
+        assert len(results) == 1 and results[0]["status"] == "done" and results[0]["summary"] == "recovered"
+        assert results[0]["turns"] == 5 and results[0]["commands"] == 7
+        await runtime.close()
+
+    asyncio.run(go())
+
+
 def test_runtime_stop_cancels_active_task_and_clears_queue(tmp_path, monkeypatch):
     script = "click 10 10\n" + "x" * 120 + '\ndone "slow"\n'
     provider = FakeProvider(script=[script, 'done "never"\n'], chunk=4, delay_s=0.05)

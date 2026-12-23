@@ -351,11 +351,14 @@ test harness switch (inject frames via `runtime.ring`).
 
 Runtime limits and robustness: `ripcord api`/`gui` default to **24 turns** per segment in live mode (12 in dry-run)
 and **300 s** per segment (overridable with `--max-turns N` / `--max-seconds S`). Freefall's `run` defaults stay 10/6
-turns and 120 s. A long task that ends a segment on `max_turns` or `timeout` is **auto-continued** (default
-`--max-continuations 2` → up to 3 segments) with a feedback note telling the planner to continue from the current
-screen without repeating finished steps; the final result reports the accumulated turns/commands and a `continuing`
-event/log marks each resume. Set `--max-continuations 0` to disable. An empty planner reply (`the planner returned no
-text`, e.g. a reasoning-only / transport hiccup) is retried once before the run ends.
+turns and 120 s. A long task that ends a segment on `max_turns`, `timeout` or `stuck` (Freefall's anti-loop guard skipping a
+third identical action batch) is **auto-continued** (default `--max-continuations 2` → up to 3 segments).
+For `max_turns`/`timeout` a feedback note tells the planner to continue from the current screen without repeating
+finished steps; for `stuck` the runtime resets the repeat-detector memory and adds an explicit instruction to re-read
+the screenshot, pick a visibly different target/input method, and never repeat the skipped action. The final result
+reports the accumulated turns/commands and a `continuing` event/log marks each resume. Set `--max-continuations 0` to
+disable. An empty planner reply (`the planner returned no text`, e.g. a reasoning-only / transport hiccup) is retried
+once before the run ends.
 
 Speed notes: API/GUI runtime injects an efficiency hint into the planner context (batch independent commands, avoid
 unnecessary `inspect`, keep waits short, change approach after a failed step). `--reflector` (low-thinking JSON
@@ -385,9 +388,9 @@ Thinking strength defaults to `low`; pass `--reasoning-effort none` on `run`/`ap
 - **Local `open "AppName"` (no Win-search loops)**: `Executor(local_open=True)` (used by the runtime) resolves an app
   name against Start Menu shortcuts (`.lnk/.url`, uninstall/help/readme shortcuts skipped, exact > prefix > contains),
   then PATH executables; existing paths and URLs open via the OS shell. Dry-run simulates it. A per-target cooldown
-  (8 s) makes a repeated `open "立创EDA"` while the app is loading a no-op instead of spawning duplicate windows. The
-  runtime planner hint additionally says to prefer `open "AppName"` over Win-key search and not to repeat succeeded
-  commands. On this machine `立创EDA` resolves to `嘉立创EDA(专业版).lnk` (`tests/test_ripcord_open_app.py`).
+  (30 s in the runtime) makes a repeated `open "立创EDA"` while the app is loading a no-op instead of spawning
+  duplicate windows. The runtime planner hint additionally says to prefer `open "AppName"` over Win-key search and
+  not to repeat succeeded commands. On this machine `立创EDA` resolves to `嘉立创EDA(专业版).lnk` (`tests/test_ripcord_open_app.py`).
 
 ## `freefall serve` integration
 
@@ -462,9 +465,11 @@ Recorded runs (2026-12-24):
   instance, shares the Go session header and uses the shared pool at OBSERVER priority (31 API/server/concurrency tests)
 - Flight Deck frontend: submitting while a task is running now queues the next task (shows `[queued] #id position N`),
   the hint line shows the queue count, and `ABORT RUN` clears current + queue
-- Long-task auto-continuation test (`tests/test_ripcord_api.py`): a task whose first segment ends `max_turns=1` is
+- Long-task auto-continuation tests (`tests/test_ripcord_api.py`): a task whose first segment ends `max_turns=1` is
   automatically resumed (event `continuing segment 2/3`, feedback note added, planner sees the current screen), the
-  second segment finishes `done`, and the single final result reports accumulated `turns=2`, `commands=2`
+  second segment finishes `done`, and the single final result reports accumulated `turns=2`, `commands=2`; a `stuck`
+  segment similarly continues, resets `_prev_actions/_repeat_streak/_prev_done`, injects the “previous attempt was
+  stopped … choose a different approach” feedback and combines turns/commands from both segments
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,

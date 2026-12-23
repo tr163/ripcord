@@ -185,7 +185,7 @@ class RipcordRuntime:
         else:
             killswitch = KillSwitch()
         self.executor = Executor(
-            make_input_backend(self.live), clock, killswitch, live=self.live, local_open=True
+            make_input_backend(self.live), clock, killswitch, live=self.live, local_open=True, open_cooldown_s=30.0
         )
         if self.capturer is not None:
             self.capturer.start()
@@ -388,10 +388,11 @@ class RipcordRuntime:
         max_segments = self.max_continuations + 1
         while True:
             if segment > 1:
-                self.brain.feedback.append(
-                    "This is a continuation after the previous run hit its turn/time budget. Continue the same "
-                    "task from the current screen; do not repeat steps that already succeeded."
-                )
+                if result is None or result.status != "stuck":
+                    self.brain.feedback.append(
+                        "This is a continuation after the previous run hit its turn/time budget. Continue the same "
+                        "task from the current screen; do not repeat steps that already succeeded."
+                    )
             try:
                 result = await self.brain.run(text)
             except asyncio.CancelledError:
@@ -403,11 +404,25 @@ class RipcordRuntime:
             total_turns += result.turns
             total_commands += result.commands
             if (
-                result.status in ("max_turns", "timeout")
+                result.status in ("max_turns", "timeout", "stuck")
                 and segment < max_segments
                 and not self._closing
                 and not cancelled
             ):
+                reason = result.status
+                if reason == "stuck":
+                    # Freefall's anti-loop guard stopped on repeated identical
+                    # actions. Continue in a fresh segment after resetting the
+                    # repeat memory, with an explicit demand to change approach.
+                    self.brain._prev_actions = []
+                    self.brain._repeat_streak = 0
+                    self.brain._prev_done = False
+                    self.brain.feedback.append(
+                        "The previous attempt was stopped because the same actions were repeated without any "
+                        "visible screen change. Re-read the latest screenshot carefully, choose a visibly "
+                        "different target or input method (double-click, keyboard shortcut, menu, or another "
+                        "button), and do not repeat the skipped action."
+                    )
                 segment += 1
                 if self.printer is not None:
                     self.printer.raw(
