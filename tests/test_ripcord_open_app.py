@@ -1,4 +1,8 @@
 import asyncio
+import os
+import sys
+
+import pytest
 
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -24,6 +28,15 @@ def test_find_start_menu_shortcut_matches_prefix_and_skips_uninstall(tmp_path, m
     assert picked is not None and picked.name == "立创EDA(专业版).lnk"
     assert open_app.find_start_menu_shortcut("notepad").name == "Notepad.lnk"
     assert open_app.find_start_menu_shortcut("nonexistent-app") is None
+
+
+def test_resolve_windows_executable_aliases():
+    if sys.platform != "win32":
+        pytest.skip("Windows-only resolution")
+    edge = open_app.resolve_windows_executable("msedge")
+    assert edge and os.path.isfile(edge) and edge.lower().endswith("msedge.exe")
+    assert open_app.resolve_windows_executable("Microsoft Edge") == edge
+    assert open_app.resolve_windows_executable("definitely-missing-xyz") is None
 
 
 def test_open_target_path_url_and_app_shortcut(tmp_path, monkeypatch):

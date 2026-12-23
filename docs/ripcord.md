@@ -386,11 +386,13 @@ Thinking strength defaults to `low`; pass `--reasoning-effort none` on `run`/`ap
   Planner and Reflector only communicate via immutable `BoardSnapshot`s, and the existing `RequestPool` bounds
   in-flight model calls (`max_inflight`, priorities USER > OBSERVER > HEDGE).
 - **Local `open "AppName"` (no Win-search loops)**: `Executor(local_open=True)` (used by the runtime) resolves an app
-  name against Start Menu shortcuts (`.lnk/.url`, uninstall/help/readme shortcuts skipped, exact > prefix > contains),
-  then PATH executables; existing paths and URLs open via the OS shell. Dry-run simulates it. A per-target cooldown
-  (30 s in the runtime) makes a repeated `open "立创EDA"` while the app is loading a no-op instead of spawning
-  duplicate windows. The runtime planner hint additionally says to prefer `open "AppName"` over Win-key search and
-  not to repeat succeeded commands. On this machine `立创EDA` resolves to `嘉立创EDA(专业版).lnk` (`tests/test_ripcord_open_app.py`).
+  name against common executable aliases (`msedge`/`edge`/`browser`/`chrome`/`firefox`/`notepad`/`计算器`...),
+  PATH, Windows App Paths registry and standard install locations (Edge/Chrome/Firefox), then Start Menu shortcuts
+  (`.lnk/.url`, uninstall/help/readme shortcuts skipped, exact > prefix > contains); existing paths and URLs open via
+  the OS shell. Dry-run simulates it. A per-target cooldown (30 s in the runtime) makes a repeated `open "立创EDA"`
+  while the app is loading a no-op instead of spawning duplicate windows. The runtime planner hint additionally says
+  to prefer `open "AppName"` over Win-key search and not to repeat succeeded commands. On this machine `立创EDA`
+  resolves to `嘉立创EDA(专业版).lnk` and `msedge` to `msedge.exe` (`tests/test_ripcord_open_app.py`).
 
 ## `freefall serve` integration
 

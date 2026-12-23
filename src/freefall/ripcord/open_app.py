@@ -17,6 +17,96 @@ from pathlib import Path
 
 _URL_SCHEMES = ("http://", "https://", "mailto:", "ms-settings:", "steam://", "file://")
 _SKIP_WORDS = ("uninstall", "卸载", "remove", "帮助", "help", "readme", "website", "官网", "文档", "documentation")
+# Common app names / executable names the model writes -> real executable names.
+_WINDOWS_EXE_ALIASES = {
+    "msedge": ["msedge.exe"],
+    "edge": ["msedge.exe"],
+    "microsoft edge": ["msedge.exe"],
+    "microsoftedge": ["msedge.exe"],
+    "浏览器": ["msedge.exe"],
+    "browser": ["msedge.exe"],
+    "网页浏览器": ["msedge.exe"],
+    "chrome": ["chrome.exe"],
+    "google chrome": ["chrome.exe"],
+    "chromium": ["chrome.exe"],
+    "firefox": ["firefox.exe"],
+    "mozilla firefox": ["firefox.exe"],
+    "explorer": ["explorer.exe"],
+    "文件资源管理器": ["explorer.exe"],
+    "资源管理器": ["explorer.exe"],
+    "notepad": ["notepad.exe"],
+    "记事本": ["notepad.exe"],
+    "calc": ["calc.exe"],
+    "calculator": ["calc.exe"],
+    "计算器": ["calc.exe"],
+    "cmd": ["cmd.exe"],
+    "命令提示符": ["cmd.exe"],
+    "powershell": ["powershell.exe"],
+    "wt": ["wt.exe"],
+    "terminal": ["wt.exe"],
+    "windows terminal": ["wt.exe"],
+}
+_INSTALL_SUBDIRS = {
+    "msedge.exe": ["Microsoft/Edge/Application/msedge.exe"],
+    "chrome.exe": ["Google/Chrome/Application/chrome.exe"],
+    "firefox.exe": ["Mozilla Firefox/firefox.exe", "Mozilla Firefox/firefox.exe"],
+}
+_INSTALL_ROOTS = ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData", "ProgramW6432")
+
+
+def _app_paths_registry(exe_name: str) -> str | None:
+    """Look up a registered App Paths entry (HKLM/HKCU) for exe_name."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for sub in (
+            rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+            rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+        ):
+            try:
+                with winreg.OpenKey(hive, sub) as key:
+                    value, _ = winreg.QueryValueEx(key, "")
+            except OSError:
+                continue
+            path = str(value).strip().strip('"')
+            if path and Path(path).is_file():
+                return path
+    return None
+
+
+def resolve_windows_executable(target: str) -> str | None:
+    """Resolve an app/executable name to a real .exe path on Windows."""
+    name = target.strip().strip('"').lower()
+    if not name:
+        return None
+    exe_names: list[str] = []
+    for candidate in _WINDOWS_EXE_ALIASES.get(name, []) + [name, f"{name}.exe"]:
+        if candidate and not candidate.endswith(".exe") and "." not in candidate:
+            candidate = f"{candidate}.exe"
+        if candidate and candidate.endswith(".exe") and candidate not in exe_names:
+            exe_names.append(candidate)
+    for exe_name in exe_names:
+        found = shutil.which(exe_name) or shutil.which(exe_name[:-4])
+        if found:
+            return found
+        registered = _app_paths_registry(exe_name)
+        if registered:
+            return registered
+        for subdir in _INSTALL_SUBDIRS.get(exe_name, [exe_name]):
+            for root in _INSTALL_ROOTS:
+                base = os.environ.get(root)
+                if not base:
+                    continue
+                path = Path(base) / subdir
+                if path.is_file():
+                    return str(path)
+    # Generic scan of the usual install roots for `<exe_name>` one level deep
+    # in known vendor folders is intentionally avoided (slow); add aliases above.
+    return None
 
 
 def _start_menu_roots() -> list[Path]:
@@ -97,20 +187,25 @@ def open_target(text: str) -> tuple[bool, str, str]:
             return False, "path", f"could not open {target!r}: {exc}"
 
     if sys.platform == "win32":
-        shortcut = find_start_menu_shortcut(target)
-        if shortcut is not None:
-            try:
-                os.startfile(str(shortcut))  # type: ignore[attr-defined]
-                return True, "app", str(shortcut)
-            except OSError as exc:
-                return False, "app", f"could not launch {shortcut.name}: {exc}"
-        exe = shutil.which(target) or shutil.which(target + ".exe")
+        exe = resolve_windows_executable(target)
         if exe:
             try:
                 subprocess.Popen([exe], close_fds=True)
                 return True, "app", exe
             except OSError as exc:
                 return False, "app", f"could not launch {exe}: {exc}"
+        # Friendly Start Menu name for an alias (e.g. msedge -> Microsoft Edge)
+        names = [target]
+        if target.strip().lower() in ("msedge", "edge", "browser", "浏览器"):
+            names.append("Microsoft Edge")
+        for name in names:
+            shortcut = find_start_menu_shortcut(name)
+            if shortcut is not None:
+                try:
+                    os.startfile(str(shortcut))  # type: ignore[attr-defined]
+                    return True, "app", str(shortcut)
+                except OSError as exc:
+                    return False, "app", f"could not launch {shortcut.name}: {exc}"
         return False, "app", (
             f"no Start Menu shortcut or executable named {target!r}; check the spelling or open it another way"
         )
