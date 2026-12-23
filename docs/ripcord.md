@@ -19,6 +19,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **Go usage/allowance** parsing on every response + `freefall ripcord-usage` command | `src/freefall/providers/base.py`, `opencode_go.py`, `src/freefall/ripcord/usage.py` |
 | **PostActionReflector** — low-thinking strict-JSON verifier/planner on the blackboard (MiniSkydive-inspired dual mode) | `src/freefall/ripcord/reflector.py` |
 | **SenseVoice local STT** (`sensevoice:<dir>` / auto-detected by `sherpa:<dir>`) via sherpa-onnx OfflineRecognizer | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
+| **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -175,6 +176,38 @@ implementation, no source copied):
 Still on the roadmap from MiniSkydive: persistent timestamped `history.txt` / frame archive with `recall_history`
 style range queries, and proactive re-triggering on screen changes.
 
+## Persistent history and recall (MiniSkydive-inspired)
+
+`--history` turns on Ripcord's append-only archive: every task, archived frame, observation, intent, action and
+reflection is written to `history.jsonl`, and each planner turn's screenshot JPEG is saved under `frames/`:
+
+```bash
+freefall run --history --provider opencode-go:deepseek-v4.1-flash-fast --dry-run --text "..."
+# prints: history: <data_dir>/ripcord/session-YYYYMMDD-HHMMSS
+freefall ripcord-history <that-dir>                 # all events
+freefall ripcord-history <that-dir> --kind action --last 5
+freefall ripcord-history <that-dir> --kind frame --last 1
+freefall ripcord-history <that-dir> --text "dialog open"
+```
+
+Library API (`HistoryStore`, `Blackboard(history=...)`):
+
+```python
+from freefall.ripcord.history import HistoryStore
+
+store = HistoryStore("runs/session-1")
+store.recall(kinds=["action"], last=5)              # list[HistoryEvent]
+store.recall(since_ts=..., until_ts=..., text=...)  # wall-clock range / substring
+store.recall_text(kinds=["observation", "action"])  # "[23:41:08] action: click 10 10 -> ok (queued)"
+```
+
+`Brain(board=...)` now calls `board.archive_frame(frame)`, so `--observer`/`--history` runs keep a JPEG of every
+planner turn. `HistoryEvent` stores `ts` (wall-clock epoch, for humans/range recall), `t` (session monotonic), `kind`
+and `data`. All writes are local; nothing extra is sent to a model.
+
+What is still planned from MiniSkydive's memory design: exposing a model-facing `recall_history` action so the
+reflector/actor can pull past screenshots into a turn on demand.
+
 ## Verification
 
 ```bash
@@ -199,6 +232,8 @@ Recorded runs (2026-12-24):
 - Listener start/restart/queue transitions passed
 - `freefall run --provider fake:demo --dry-run --no-tap --max-turns 1` ran end-to-end on Windows (mss capture +
   Freefall brain) and finished `done` in 1 turn / 5 commands
+- `freefall run --history ...` wrote `history.jsonl` + `frames/frame-000001.jpg`; `freefall ripcord-history <dir>
+  --kind frame/action` recalled them
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 
 Figures are single-run smoke measurements, not a benchmark.
@@ -207,7 +242,7 @@ Figures are single-run smoke measurements, not a benchmark.
 
 - Try a real sherpa-onnx SenseVoice / streaming model end-to-end with the microphone (backends are wired into `--stt`;
   model download and mic test pending)
-- Persistent timestamped history + frame archive (`history.jsonl`/frames) and recall queries (MiniSkydive-inspired)
+- Model-facing `recall_history` action (pull past events/frames into a reflector or actor turn)
 - Expose the server (`freefall serve`) session to the blackboard, Observer and Reflector
 - Priority/cancellation tests for observer-vs-hedge contention under `max_inflight=1`
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and

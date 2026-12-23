@@ -993,7 +993,14 @@ async def _run_async(args, cfg: Config) -> int:
     from .act.focus import make_front_app
     from .ripcord.board import Blackboard
 
-    board = Blackboard() if getattr(args, "observer", False) else None
+    history = None
+    if getattr(args, "history", False):
+        from .ripcord.history import HistoryStore
+
+        history_dir = Path(cfg.data_dir) / "ripcord" / time.strftime("session-%Y%m%d-%H%M%S")
+        history = HistoryStore(history_dir)
+        out(f"history: {history_dir}")
+    board = Blackboard(history=history) if (history is not None or getattr(args, "observer", False)) else None
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1285,6 +1292,14 @@ def cmd_ripcord_usage(args) -> int:
     return 0
 
 
+def cmd_ripcord_history(args) -> int:
+    from .ripcord.history import HistoryStore
+
+    store = HistoryStore(args.directory)
+    print(store.recall_text(kinds=args.kind, last=args.last, text=args.text) or "(no matching events)")
+    return 0
+
+
 def cmd_run(args) -> int:
     from .typed_text import scrub_console
 
@@ -1542,6 +1557,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ripcord: run the read-only screen Observer concurrently and feed the shared blackboard",
     )
     r.add_argument(
+        "--history",
+        action="store_true",
+        help="Ripcord: persist timestamped history.jsonl + frames/ archive under data_dir/ripcord",
+    )
+    r.add_argument(
         "--decider",
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
     )
@@ -1579,6 +1599,15 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser("ripcord-usage", help="Ripcord: show OpenCode Go rolling/weekly/monthly usage limits")
     common(u)
     u.set_defaults(func=cmd_ripcord_usage)
+
+    h = sub.add_parser("ripcord-history", help="Ripcord: recall events from a history directory")
+    h.add_argument("directory", help="history session directory containing history.jsonl")
+    h.add_argument("--last", type=int, help="only the last N matching events")
+    h.add_argument(
+        "--kind", action="append", help="filter by event kind (task/frame/frame_mark/observation/intent/action/reflection)"
+    )
+    h.add_argument("--text", help="case-insensitive substring filter")
+    h.set_defaults(func=cmd_ripcord_history)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")

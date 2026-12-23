@@ -2050,11 +2050,7 @@ class Brain:
         frame = frames[-1]
         board = self.board
         if board is not None:
-            from ..ripcord.board import FrameMark
-
-            board.publish_frame(
-                FrameMark(seq=frame.seq, t=frame.t, width=frame.width, height=frame.height, jpeg_size=len(frame.jpeg))
-            )
+            board.archive_frame(frame)
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest

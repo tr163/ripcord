@@ -8,16 +8,18 @@ from freefall.clock import SessionClock
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.ripcord.board import Blackboard, Observation
+from freefall.ripcord.history import HistoryStore
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import DisplayGeometry, Frame
 
 
-def test_brain_reads_and_writes_shared_blackboard():
+def test_brain_reads_and_writes_shared_blackboard(tmp_path):
     clock = SessionClock()
     ring = FrameRing()
     ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0)))
-    board = Blackboard()
+    history = HistoryStore(tmp_path / "hist")
+    board = Blackboard(history=history)
     board.publish_observation(Observation(t=0.0, app="Editor", summary="blank editor"))
     ks = KillSwitch()
     provider = FakeProvider(script=['click 10 10\n', 'done "ok"\n'], chunk=5)
@@ -47,3 +49,11 @@ def test_brain_reads_and_writes_shared_blackboard():
     assert "blank editor" in told
     told2 = "\n".join(str(m.content) for m in provider.calls[1]["messages"])
     assert "click 10 10" in told2  # second turn sees the recorded action
+    # history archive persisted the frame JPEG and the action/task events
+    frames = history.recall(kinds=["frame"])
+    assert len(frames) == 2  # two planner turns, one archived frame each
+    import pathlib
+
+    assert pathlib.Path(frames[0].data["path"]).read_bytes() == b"\xff\xd8jpeg"
+    assert history.recall(kinds=["task"])[0].data["task"] == "test board"
+    assert [e.data["line"] for e in history.recall(kinds=["action"])] == ["click 10 10", 'done "ok"']

@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .history import HistoryStore
+
 
 @dataclass(frozen=True)
 class FrameMark:
@@ -80,7 +82,7 @@ class BoardSnapshot:
 class Blackboard:
     """Latest-wins shared state written by Listener, Observer and Planner."""
 
-    def __init__(self, *, max_actions: int = 50) -> None:
+    def __init__(self, *, max_actions: int = 50, history: HistoryStore | None = None) -> None:
         self._version = 0
         self._task = ""
         self._frame: FrameMark | None = None
@@ -89,6 +91,11 @@ class Blackboard:
         self._actions: list[ActionRecord] = []
         self._reflection: Reflection | None = None
         self._max_actions = max(1, int(max_actions))
+        self.history = history
+
+    def _log(self, kind: str, *, t: float = 0.0, **data: Any) -> None:
+        if self.history is not None:
+            self.history.record(kind, t=t, **data)
 
     @property
     def version(self) -> int:
@@ -100,9 +107,32 @@ class Blackboard:
 
     def set_task(self, task: str) -> int:
         self._task = task.strip()
+        self._log("task", task=self._task)
         return self._bump()
 
     def publish_frame(self, mark: FrameMark) -> int:
+        self._frame = mark
+        self._log(
+            "frame_mark",
+            t=mark.t,
+            seq=mark.seq,
+            width=mark.width,
+            height=mark.height,
+            jpeg_size=mark.jpeg_size,
+        )
+        return self._bump()
+
+    def archive_frame(self, frame) -> int:
+        """Store the frame's JPEG in history (when attached) and publish its mark."""
+        mark = FrameMark(
+            seq=getattr(frame, "seq", 0),
+            t=getattr(frame, "t", 0.0),
+            width=getattr(frame, "width", 0),
+            height=getattr(frame, "height", 0),
+            jpeg_size=len(getattr(frame, "jpeg", b"")),
+        )
+        if self.history is not None:
+            self.history.save_frame(frame, seq=mark.seq)
         self._frame = mark
         return self._bump()
 
@@ -111,11 +141,21 @@ class Blackboard:
         if self._observation is not None and obs.t < self._observation.t:
             return self._version
         self._observation = obs
+        self._log(
+            "observation",
+            t=obs.t,
+            frame_seq=obs.frame_seq,
+            app=obs.app,
+            summary=obs.summary,
+            elements=list(obs.elements),
+            changes=list(obs.changes),
+        )
         return self._bump()
 
     def submit_intent(self, text: str, *, source: str = "text", final: bool = False, t: float = 0.0) -> Intent:
         revision = 1 if self._intent is None else self._intent.revision + 1
         self._intent = Intent(text=text.strip(), source=source, final=final, revision=revision, t=t)
+        self._log("intent", t=t, text=text.strip(), source=source, final=final, revision=revision)
         self._bump()
         return self._intent
 
@@ -123,10 +163,21 @@ class Blackboard:
         self._actions.append(record)
         if len(self._actions) > self._max_actions:
             del self._actions[: len(self._actions) - self._max_actions]
+        self._log("action", t=record.t, line=record.line, ok=record.ok, detail=record.detail)
         return self._bump()
 
     def publish_reflection(self, reflection: Reflection) -> int:
         self._reflection = reflection
+        self._log(
+            "reflection",
+            t=reflection.t,
+            goal=reflection.goal,
+            step=reflection.step,
+            task_completed=reflection.task_completed,
+            should_continue=reflection.should_continue,
+            next_action_plan=reflection.next_action_plan,
+            note=reflection.note,
+        )
         return self._bump()
 
     def snapshot(self) -> BoardSnapshot:

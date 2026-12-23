@@ -12,6 +12,7 @@ from .board import (
     render_context,
 )
 from .hedge import HedgedProvider
+from .history import HistoryEvent, HistoryStore
 from .listener import Listener
 from .observer import WorldObserver
 from .pool import BudgetExceeded, RequestPool
@@ -25,6 +26,8 @@ __all__ = [
     "BudgetExceeded",
     "FrameMark",
     "HedgedProvider",
+    "HistoryEvent",
+    "HistoryStore",
     "Intent",
     "Listener",
     "Observation",
