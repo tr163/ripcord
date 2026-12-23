@@ -1353,6 +1353,12 @@ def cmd_api(args) -> int:
     from .ripcord.runtime import RipcordRuntime
 
     cfg = _config_from_args(args)
+    if getattr(args, "max_turns", None):
+        cfg.max_turns = int(args.max_turns)
+    if getattr(args, "max_seconds", None) is not None:
+        cfg.max_seconds = float(args.max_seconds)
+    elif cfg.max_seconds == 120.0:
+        cfg.max_seconds = 300.0
     if getattr(args, "no_confirm", False):
         cfg.confirmations = False
     if getattr(args, "live", False):
@@ -1805,6 +1811,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--reflector", action="store_true", help="Ripcord: low-thinking JSON reflector after batches")
     a.add_argument("--history", action="store_true", help="Ripcord: persist history.jsonl + frames/")
     a.add_argument("--runs-dir")
+    a.add_argument("--max-turns", type=int, help="turn budget per task (runtime default: 24 live / 12 dry-run)")
+    a.add_argument("--max-seconds", type=float, help="wall-clock budget per task (runtime default: 300 s)")
     a.add_argument("--no-tap", action="store_true", help="disable the Esc/user-input hook")
     a.add_argument(
         "--no-confirm",

@@ -348,6 +348,11 @@ Implementation: `runtime.py` (`EventBus`, `RuntimePrinter`, `RipcordRuntime.star
 board_dict/history_events`), `api.py` (`create_app`, `event_stream`, `serve`), CLI `api` subcommand; `--no-capture` is a
 test harness switch (inject frames via `runtime.ring`).
 
+Runtime limits and robustness: `ripcord api`/`gui` default to **24 turns** per task in live mode (12 in dry-run) and
+**300 s** (overridable with `--max-turns N` / `--max-seconds S`). Freefall's `run` defaults stay 10/6 turns and 120 s.
+An empty planner reply (`the planner returned no text`, e.g. a reasoning-only / transport hiccup) is now retried once
+before the run ends, instead of ending the task mid-way.
+
 ## `freefall serve` integration
 
 Every serve session now builds its planner through `make_provider(cfg, get_provider_func=get_provider)`, so `hedge`
@@ -410,6 +415,10 @@ Recorded runs (2026-12-24):
   desktop within ~2 s, Notepad windows were opened and text was typed. The model then looped on Win-search/trying to
   focus Notepad, so the 10-turn run was still busy at ~40 s and was stopped with `POST /api/stop` (`busy=false`).
   Takeaway: command injection latency is ~1–2 s; task completion quality depends on the model's screen reading
+- Diagnosed from `runs/*.jsonl` why live tasks "stopped halfway": `run_done status="max_turns"` after 10 planner turns
+  (DRIVE_MAX_TURNS), and one `provider_error: the planner returned no text` (empty reply ended the run). Fixed for
+  API/GUI by raising runtime limits to 24 turns / 300 s (`--max-turns`, `--max-seconds`) and retrying an empty planner
+  reply once (`tests/test_ripcord_brain_retry.py`)
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,

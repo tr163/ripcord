@@ -224,7 +224,7 @@ class RipcordRuntime:
             board=board,
             reflector=reflector,
             config=BrainConfig(
-                max_turns=cfg.turns_for("drive" if self.live else "dry-run"),
+                max_turns=cfg.max_turns if cfg.max_turns > 0 else (24 if self.live else 12),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,

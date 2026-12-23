@@ -3087,6 +3087,22 @@ class Brain:
                     )
                     turn -= 1  # the same turn again
                     continue
+                empty_reply = self._model_failed and "returned no text" in str(exc)
+                if empty_reply and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
+                    # Ripcord: an occasional empty planner reply (reasoning-only
+                    # or transport hiccup) is retried once instead of ending a
+                    # task halfway; nothing of this turn ran, so it is safe.
+                    blip_retried = True
+                    self.print("model returned no text; trying this turn once more")
+                    self._log("turn_retry", turn=turn, error="empty reply")
+                    await self._blip_sleep(0.5)
+                    if self.killswitch.stopped:
+                        result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                        break
+                    self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
+                    self.extra_images = images_before + self.extra_images
+                    turn -= 1
+                    continue
                 wait = blip_delay(exc) if self._model_failed else None
                 if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
                     # A model blip (busy, a 5xx, a timeout, a dropped stream)
