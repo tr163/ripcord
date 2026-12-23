@@ -120,9 +120,12 @@ events = stt.accept_samples(pcm_float32_chunk)   # partial events while speech c
 final = stt.finish()                             # flush trailing partial as final
 ```
 
-- Install: `pip install sherpa-onnx` (optional dependency, not pinned by default)
+- Install: `pip install sherpa-onnx==2.0.4` (optional extras: `pip install -e ".[sherpa]"`)
 - Model folder must contain `tokens*.txt`, `encoder*.onnx`, `decoder*.onnx`, `joiner*.onnx`
   (e.g. sherpa-onnx streaming Zipformer bilingual zh-en)
+- SenseVoice-Small int8 (~239 MB): download `model.int8.onnx` + `tokens.txt` from
+  `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17` into one folder and pass it as
+  `--stt sensevoice:<folder>` (or `RIPCORD_SENSEVOICE_DIR`) — `sherpa:<folder>` auto-detects it
 - Each `TranscriptEvent` has `kind` (`partial` / `final`), `text`, `revision`, `t`
 
 ### Using it in the Freefall voice pipeline
@@ -246,13 +249,17 @@ Recorded runs (2026-12-24):
 - `freefall run --history ...` wrote `history.jsonl` + `frames/frame-000001.jpg`; `freefall ripcord-history <dir>
   --kind frame/action` recalled them
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
+- Real SenseVoice-Small int8 (`sherpa-onnx==2.0.4`, 239 MB model downloaded): 3.7 s Chinese TTS WAV
+  ("帮我打开记事本，输入你好") transcribed in 135 ms (+ punctuation) and the first half gave a 71 ms partial
+  ("帮我打开记事本"); `freefall run --voice-file ... --stt sensevoice:local --stt-language zh --decider local
+  --provider fake:demo --dry-run` transcribed it through `VoicePipeline` and the run log's task/context was the
+  correct Chinese request. A physical-microphone test is still pending.
 
 Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
-- Try a real sherpa-onnx SenseVoice / streaming model end-to-end with the microphone (backends are wired into `--stt`;
-  model download and mic test pending)
+- Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
 - Expose the server (`freefall serve`) session to the blackboard, Observer and Reflector
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
   UIA element tables still to verify)
