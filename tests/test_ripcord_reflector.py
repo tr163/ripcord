@@ -4,7 +4,13 @@ import pytest
 
 from freefall.providers.base import Frame
 from freefall.ripcord.board import ActionRecord, Blackboard, Observation, render_context
-from freefall.ripcord.reflector import PostActionReflector, ReflectionDecision, parse_reflection_json
+from freefall.ripcord.history import HistoryStore
+from freefall.ripcord.reflector import (
+    PostActionReflector,
+    ReflectionDecision,
+    parse_recall_directive,
+    parse_reflection_json,
+)
 
 
 def test_parse_reflection_json_accepts_fences_prose_and_aliases():
@@ -60,6 +66,62 @@ def test_reflector_prompt_contains_goal_actions_observation_and_board():
     assert snap.reflection is not None and snap.reflection.task_completed is True
     assert snap.reflection.step == 2 and snap.reflection.goal == "click Save"
     assert "[reflector] done step=2" in render_context(snap)
+
+
+def test_parse_recall_directive_variants():
+    assert parse_recall_directive("click Save") is None
+    assert parse_recall_directive("recall_history") == {}
+    assert parse_recall_directive("recall_history last 5") == {"last": 5}
+    assert parse_recall_directive("recall_history action") == {"kinds": ["action"]}
+    assert parse_recall_directive("recall_history Save button") == {"text": "Save button"}
+    assert parse_recall_directive("recall_history last x") == {}
+
+
+class SeqReflectProvider:
+    name = "fake:seq"
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800, response_format=None):
+        self.calls.append((messages, images, response_format))
+        text = self.responses.pop(0) if self.responses else '{"task_completed":false,"should_continue":false}'
+        yield text
+
+
+def test_reflector_recall_history_round_trip(tmp_path):
+    store = HistoryStore(tmp_path, clock=lambda: 10.0)
+    board = Blackboard(history=store)
+    board.record_action(ActionRecord(t=1.0, line="click 10 10", ok=True, detail="queued"))
+    provider = SeqReflectProvider(
+        [
+            '{"task_completed":false,"should_continue":true,"next_action_plan":"recall_history action"}',
+            '{"task_completed":true,"should_continue":false,"next_action_plan":"","note":"seen in history"}',
+        ]
+    )
+    decision = asyncio.run(PostActionReflector(provider, board, clock=lambda: 20.0).evaluate(goal="g", step=2))
+    assert decision.task_completed is True and decision.note == "seen in history"
+    assert len(provider.calls) == 2
+    first_prompt = provider.calls[0][0][1].content
+    assert "History archive is available" in first_prompt
+    second_prompt = provider.calls[1][0][1].content
+    assert "[RECALLED HISTORY for 'recall_history action']" in second_prompt
+    assert "click 10 10 -> ok (queued)" in second_prompt
+    assert provider.calls[1][2] is None  # fake has no supports_response_format flag, so no response_format
+
+
+def test_reflector_recall_rounds_are_bounded(tmp_path):
+    store = HistoryStore(tmp_path)
+    board = Blackboard(history=store)
+    repeated = '{"task_completed":false,"should_continue":true,"next_action_plan":"recall_history last 1"}'
+    provider = SeqReflectProvider([repeated, repeated, repeated])
+    decision = asyncio.run(
+        PostActionReflector(provider, board, max_recall_rounds=1, clock=lambda: 5.0).evaluate(goal="g", step=1)
+    )
+    assert len(provider.calls) == 2
+    assert decision.next_action_plan == "recall_history last 1"
+    assert board.snapshot().reflection is not None
 
 
 def test_reflector_invalid_json_falls_back_conservatively_and_records_board():

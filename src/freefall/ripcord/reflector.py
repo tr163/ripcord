@@ -20,6 +20,29 @@ from dataclasses import dataclass
 
 from ..providers.base import Frame, Message
 from .board import ActionRecord, Blackboard, Observation, Reflection, render_context
+from .history import HistoryStore
+
+_RECALL = re.compile(r"^\s*recall_history\s*(.*?)\s*$", re.I)
+_HISTORY_KINDS = {"task", "frame", "frame_mark", "observation", "intent", "action", "reflection"}
+
+
+def parse_recall_directive(plan: str) -> dict | None:
+    """Parse `recall_history` / `last N` / `<kind>` / `<substring>` from a plan."""
+    match = _RECALL.match(plan or "")
+    if not match:
+        return None
+    tail = match.group(1).strip()
+    if not tail:
+        return {}
+    low = tail.lower()
+    if low.startswith("last "):
+        try:
+            return {"last": max(1, int(tail.split()[1]))}
+        except (IndexError, ValueError):
+            return {}
+    if low in _HISTORY_KINDS:
+        return {"kinds": [low]}
+    return {"text": tail}
 
 REFLECTOR_PROMPT = """You are the post-action verifier and planner of a desktop agent.
 The fast actor has no chain-of-thought; you think briefly and verify strictly.
@@ -31,7 +54,9 @@ Rules:
 - task_completed=true only when the ENTIRE goal is visibly achieved on the latest screen.
 - should_continue=false when the goal is complete or you are blocked waiting for the user.
 - next_action_plan is empty when done, otherwise the concrete immediate next step(s).
-- Never emit command lines; the fast actor does the clicking."""
+- Never emit command lines; the fast actor does the clicking.
+- If a history archive is available and you need earlier events/screens, set next_action_plan to exactly
+  `recall_history last N`, `recall_history <kind>` or `recall_history <text>` and wait for the recalled history."""
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I)
 _JSON_OBJ = re.compile(r"\{.*\}", re.S)
@@ -78,9 +103,20 @@ def parse_reflection_json(raw: str, *, t: float = 0.0) -> ReflectionDecision:
 class PostActionReflector:
     """One low-thinking JSON call per batch; writes the verdict to the board."""
 
-    def __init__(self, provider, board: Blackboard | None = None, *, max_tokens: int = 300, clock=time.monotonic):
+    def __init__(
+        self,
+        provider,
+        board: Blackboard | None = None,
+        *,
+        history: HistoryStore | None = None,
+        max_recall_rounds: int = 2,
+        max_tokens: int = 300,
+        clock=time.monotonic,
+    ):
         self.provider = provider
         self.board = board
+        self.history = history if history is not None else (board.history if board is not None else None)
+        self.max_recall_rounds = max(0, int(max_recall_rounds))
         self.max_tokens = max_tokens
         self._clock = clock
 
@@ -110,8 +146,25 @@ class PostActionReflector:
             if board_text:
                 lines.append("Shared blackboard:")
                 lines.append(board_text)
+        if self.history is not None:
+            lines.append(
+                "History archive is available: set next_action_plan to `recall_history last N`, "
+                "`recall_history <kind>` or `recall_history <text>` to inspect it."
+            )
         lines.append("Return the strict JSON verdict now.")
         return "\n".join(lines)
+
+    async def _ask(self, prompt: str, images: list[Frame]) -> tuple[str, float]:
+        messages = [Message("system", REFLECTOR_PROMPT), Message("user", prompt)]
+        chunks: list[str] = []
+        kwargs = (
+            {"response_format": {"type": "json_object"}}
+            if getattr(self.provider, "supports_response_format", False)
+            else {}
+        )
+        async for chunk in self.provider.stream(messages, images=images, max_tokens=self.max_tokens, **kwargs):
+            chunks.append(str(chunk))
+        return "".join(chunks), self._clock()
 
     async def evaluate(
         self,
@@ -122,21 +175,26 @@ class PostActionReflector:
         observation: Observation | None = None,
         frame: Frame | None = None,
     ) -> ReflectionDecision:
-        messages = [
-            Message("system", REFLECTOR_PROMPT),
-            Message("user", self._prompt(goal=goal, step=step, actions=actions, observation=observation)),
-        ]
+        prompt = self._prompt(goal=goal, step=step, actions=actions, observation=observation)
         images = [frame] if frame is not None else []
-        chunks: list[str] = []
-        kwargs = (
-            {"response_format": {"type": "json_object"}}
-            if getattr(self.provider, "supports_response_format", False)
-            else {}
-        )
-        async for chunk in self.provider.stream(messages, images=images, max_tokens=self.max_tokens, **kwargs):
-            chunks.append(str(chunk))
-        now = self._clock()
-        raw = "".join(chunks)
+        raw, now = await self._ask(prompt, images)
+        rounds = 0
+        while self.history is not None and rounds < self.max_recall_rounds:
+            try:
+                parsed = parse_reflection_json(raw, t=now)
+            except ValueError:
+                break
+            query = parse_recall_directive(parsed.next_action_plan)
+            if query is None:
+                break
+            recalled = self.history.recall_text(**query)[-4000:] or "(no matching history events)"
+            prompt = (
+                f"{prompt}\n\n[RECALLED HISTORY for {parsed.next_action_plan!r}]\n{recalled}\n"
+                "Use the recalled history above, then either request another `recall_history ...` or return "
+                "the strict JSON verdict now."
+            )
+            raw, now = await self._ask(prompt, images)
+            rounds += 1
         try:
             decision = parse_reflection_json(raw, t=now)
         except ValueError as exc:

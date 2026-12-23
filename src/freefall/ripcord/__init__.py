@@ -16,7 +16,7 @@ from .history import HistoryEvent, HistoryStore
 from .listener import Listener
 from .observer import WorldObserver
 from .pool import BudgetExceeded, RequestPool
-from .reflector import PostActionReflector, ReflectionDecision, parse_reflection_json
+from .reflector import PostActionReflector, ReflectionDecision, parse_recall_directive, parse_reflection_json
 from .stt import SherpaStreamingSTT, TranscriptEvent
 
 __all__ = [
@@ -38,6 +38,7 @@ __all__ = [
     "SherpaStreamingSTT",
     "TranscriptEvent",
     "WorldObserver",
+    "parse_recall_directive",
     "parse_reflection_json",
     "render_context",
 ]

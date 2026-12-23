@@ -205,8 +205,17 @@ store.recall_text(kinds=["observation", "action"])  # "[23:41:08] action: click 
 planner turn. `HistoryEvent` stores `ts` (wall-clock epoch, for humans/range recall), `t` (session monotonic), `kind`
 and `data`. All writes are local; nothing extra is sent to a model.
 
-What is still planned from MiniSkydive's memory design: exposing a model-facing `recall_history` action so the
-reflector/actor can pull past screenshots into a turn on demand.
+**Model-facing `recall_history`**: when the Reflector has a history (via `board.history` or its `history=` argument),
+its prompt advertises a recall directive. If the model sets `next_action_plan` to exactly
+`recall_history last N`, `recall_history <kind>` or `recall_history <text>`, the Reflector queries the archive and
+re-asks with the recalled events appended (bounded by `max_recall_rounds=2`, default):
+
+```python
+reflector = PostActionReflector(low_provider, board)   # board.history = HistoryStore(...)
+decision = await reflector.evaluate(goal=..., step=..., frame=frame)
+# model: {"task_completed": false, "should_continue": true, "next_action_plan": "recall_history action"}
+# -> second call sees "[RECALLED HISTORY for 'recall_history action'] ... click 10 10 -> ok (queued)"
+```
 
 ## Verification
 
@@ -242,7 +251,7 @@ Figures are single-run smoke measurements, not a benchmark.
 
 - Try a real sherpa-onnx SenseVoice / streaming model end-to-end with the microphone (backends are wired into `--stt`;
   model download and mic test pending)
-- Model-facing `recall_history` action (pull past events/frames into a reflector or actor turn)
+- Attach recalled frame images (not just text) to a Reflector turn
 - Expose the server (`freefall serve`) session to the blackboard, Observer and Reflector
 - Priority/cancellation tests for observer-vs-hedge contention under `max_inflight=1`
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
