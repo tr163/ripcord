@@ -17,7 +17,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **RequestPool** — priority + in-flight limit + per-minute budget guard | `src/freefall/ripcord/pool.py` |
 | **PooledProvider** — every planner/observer/hedge stream holds a RequestPool slot (`max_inflight` now enforced) | `src/freefall/ripcord/pool.py`, `factory.py` |
 | **Go usage/allowance** parsing on every response + `freefall ripcord-usage` command | `src/freefall/providers/base.py`, `opencode_go.py`, `src/freefall/ripcord/usage.py` |
-| **sherpa-onnx streaming STT adapter** (partial/final events) | `src/freefall/ripcord/stt.py` |
+| **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
 | Live smoke script (real DeepSeek via OpenCode Go) | `scripts/ripcord_live_smoke.py` |
@@ -122,6 +122,23 @@ final = stt.finish()                             # flush trailing partial as fin
   (e.g. sherpa-onnx streaming Zipformer bilingual zh-en)
 - Each `TranscriptEvent` has `kind` (`partial` / `final`), `text`, `revision`, `t`
 
+### Using it in the Freefall voice pipeline
+
+`sherpa` is also a registered STT backend, so `freefall run --voice --stt ...` can use the local model with no key
+(audio never leaves the machine; Live mode is refused while it is active):
+
+```bash
+# explicit model folder (Windows path works after the first colon)
+freefall run --voice --stt "sherpa:C:\models\sherpa-streaming-zipformer-bilingual" --provider opencode-go:deepseek-v4.1-flash-fast
+# or point RIPCORD_SHERPA_DIR at the folder and use the short spec
+set RIPCORD_SHERPA_DIR=C:\models\sherpa-streaming-zipformer-bilingual
+freefall run --voice --stt sherpa:local --provider opencode-go:deepseek-v4.1-flash-fast
+```
+
+`SherpaBatchSTT` adapts the recognizer to Freefall's batch `STT.transcribe()` protocol by running a fresh
+recognizer stream over the utterance on each partial/final call; `voice_stays_local(Config(stt="sherpa:local"))`
+is true. The streaming `SherpaStreamingSTT` above remains available for custom loops that want in-place partials.
+
 ## Verification
 
 ```bash
@@ -150,7 +167,8 @@ Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
-- Wire the `Listener` + `sherpa-onnx` events into the live microphone/voice pipeline
+- Try a real sherpa-onnx streaming model end-to-end with the microphone (`sherpa` backend is wired into `--stt` and
+  `voice_stays_local`; model download / mic test pending)
 - Expose the server (`freefall serve`) session to the blackboard and Observer
 - Priority/cancellation tests for observer-vs-hedge contention under `max_inflight=1`
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and

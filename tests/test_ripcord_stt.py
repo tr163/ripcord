@@ -1,9 +1,12 @@
+import asyncio
 import sys
 import types
 
 import pytest
 
-from freefall.ripcord.stt import SherpaStreamingSTT, TranscriptEvent
+from freefall.audio.stt import make_stt, voice_stays_local
+from freefall.config import Config
+from freefall.ripcord.stt import SherpaBatchSTT, SherpaStreamingSTT, TranscriptEvent, pcm16_to_float
 
 
 class FakeResult:
@@ -109,3 +112,40 @@ def test_from_model_dir_builds_recognizer(tmp_path, monkeypatch):
     assert isinstance(stt, SherpaStreamingSTT)
     assert calls["num_threads"] == 3 and calls["sample_rate"] == 16000
     assert calls["tokens"].endswith("tokens.txt") and calls["encoder"].endswith("encoder-epoch-1.onnx")
+
+
+def test_pcm16_to_float_scales_samples():
+    samples = pcm16_to_float(b"\x00\x00\xff\x7f\x00\x80")
+    assert len(samples) == 3
+    assert samples[0] == 0.0 and samples[1] > 0.99 and samples[2] == -1.0
+
+
+def test_sherpa_batch_transcribe_returns_utterance_text():
+    rec = FakeRecognizer([("打开记事本", True)])
+    stt = SherpaBatchSTT(rec, name="sherpa:test")
+    assert stt.key_missing is False
+    assert asyncio.run(stt.transcribe(b"\x00\x10" * 1600, 16000)) == "打开记事本"
+    assert rec.resets == 0  # batch transcribe uses a fresh stream, no reset
+
+
+def test_make_stt_sherpa_requires_model_folder(monkeypatch):
+    monkeypatch.delenv("RIPCORD_SHERPA_DIR", raising=False)
+    with pytest.raises(ValueError, match="RIPCORD_SHERPA_DIR"):
+        make_stt("sherpa:local", Config())
+    assert voice_stays_local(Config(stt="sherpa:local")) is True
+
+
+def test_make_stt_sherpa_from_env_model_dir(tmp_path, monkeypatch):
+    for name in ("tokens.txt", "encoder-1.onnx", "decoder-1.onnx", "joiner-1.onnx"):
+        (tmp_path / name).write_bytes(b"x")
+
+    class FakeOnlineRecognizer:
+        @staticmethod
+        def from_transducer(**kwargs):
+            return FakeRecognizer([("搜bilbil", True)])
+
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", types.SimpleNamespace(OnlineRecognizer=FakeOnlineRecognizer))
+    monkeypatch.setenv("RIPCORD_SHERPA_DIR", str(tmp_path))
+    stt = make_stt("sherpa:local", Config())
+    assert isinstance(stt, SherpaBatchSTT) and stt.name == "sherpa:local"
+    assert asyncio.run(stt.transcribe(b"\x00\x10" * 800, 16000)) == "搜bilbil"
