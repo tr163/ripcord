@@ -194,6 +194,8 @@ class Config:
     # (one winner, losers cancelled). Empty = off. Go token limits apply per call.
     hedge: list[str] = field(default_factory=list)
     max_inflight: int = 4  # Ripcord request pool concurrency cap
+    ripcord_observer: bool = False  # serve/run: background read-only screen Observer on the shared board
+    ripcord_history: bool = False  # serve/run: persist history.jsonl + frames/ archive
 
     # capture
     max_edge: int = 1280

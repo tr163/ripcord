@@ -101,11 +101,16 @@ class PooledProvider:
         self.priority = int(priority)
         self.name = getattr(provider, "name", type(provider).__name__)
         self.supports_images = getattr(provider, "supports_images", False)
+        self.supports_audio_in = getattr(provider, "supports_audio_in", False)
         self.coordinate_space = getattr(provider, "coordinate_space", None)
 
     @property
     def timing(self):
         return getattr(self.provider, "timing", None)
+
+    def __getattr__(self, name):
+        # Warm-up/usage or vendor attributes live on the wrapped provider.
+        return getattr(self.provider, name)
 
     async def stream(
         self,

@@ -99,6 +99,8 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "hedge": getattr(args, "hedge", None),
+        "ripcord_observer": True if getattr(args, "observer", False) else None,
+        "ripcord_history": True if getattr(args, "history", False) else None,
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -994,13 +996,17 @@ async def _run_async(args, cfg: Config) -> int:
     from .ripcord.board import Blackboard
 
     history = None
-    if getattr(args, "history", False):
+    if getattr(args, "history", False) or getattr(cfg, "ripcord_history", False):
         from .ripcord.history import HistoryStore
 
         history_dir = Path(cfg.data_dir) / "ripcord" / time.strftime("session-%Y%m%d-%H%M%S")
         history = HistoryStore(history_dir)
         out(f"history: {history_dir}")
-    board = Blackboard(history=history) if (history is not None or getattr(args, "observer", False)) else None
+    board = (
+        Blackboard(history=history)
+        if (history is not None or getattr(args, "observer", False) or getattr(cfg, "ripcord_observer", False))
+        else None
+    )
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1662,6 +1668,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
+    serve.add_argument(
+        "--observer",
+        action="store_true",
+        help="Ripcord: run the read-only screen Observer and shared blackboard in every serve session",
+    )
+    serve.add_argument(
+        "--history",
+        action="store_true",
+        help="Ripcord: persist history.jsonl + frames/ per serve session under data_dir/ripcord",
+    )
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
         "--only-named-hosted",

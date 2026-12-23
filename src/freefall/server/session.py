@@ -12,6 +12,7 @@ from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 
@@ -395,6 +396,19 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+        # Ripcord: optional shared blackboard/history per serve session.
+        self.board = None
+        self._observer_task = None
+        if getattr(cfg, "ripcord_observer", False) or getattr(cfg, "ripcord_history", False):
+            from ..ripcord.board import Blackboard
+
+            history = None
+            if getattr(cfg, "ripcord_history", False):
+                from ..ripcord.history import HistoryStore
+
+                history_dir = Path(getattr(cfg, "data_dir", "") or ".") / "ripcord" / f"server-{self.id}"
+                history = HistoryStore(history_dir)
+            self.board = Blackboard(history=history)
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -986,6 +1000,27 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def _ensure_observer(self, provider):
+        """Start the per-session read-only Observer once when enabled."""
+        if self.board is None or not getattr(self.cfg, "ripcord_observer", False):
+            return
+        if self._observer_task is not None and not self._observer_task.done():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        from ..ripcord.observer import observe_frames
+        from ..ripcord.pool import PRIORITY_OBSERVER, PooledProvider
+
+        primary = getattr(provider, "providers", [provider])[0]
+        base = getattr(primary, "provider", primary)
+        pool = getattr(provider, "ripcord_pool", None)
+        observer_provider = PooledProvider(base, pool, PRIORITY_OBSERVER) if pool is not None else base
+        self._observer_task = asyncio.create_task(
+            observe_frames(self.board, self.ring, observer_provider, poll_s=0.15, min_interval_s=0.5)
+        )
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
@@ -1000,8 +1035,17 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
+        if model is not None:
+            chosen_provider = model
+        elif provider is not None:
+            chosen_provider = get_provider(provider, cfg)
+        else:
+            from ..ripcord.factory import make_provider
+
+            chosen_provider = make_provider(cfg, get_provider_func=get_provider)
+        self._ensure_observer(chosen_provider)
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=chosen_provider,
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -1015,6 +1059,7 @@ class Session:
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            board=self.board,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
@@ -1710,6 +1755,9 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        if self._observer_task is not None and not self._observer_task.done():
+            self._observer_task.cancel()
+            await asyncio.gather(self._observer_task, return_exceptions=True)
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)

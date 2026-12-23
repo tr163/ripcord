@@ -20,6 +20,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **PostActionReflector** — low-thinking strict-JSON verifier/planner on the blackboard (MiniSkydive-inspired dual mode) | `src/freefall/ripcord/reflector.py` |
 | **SenseVoice local STT** (`sensevoice:<dir>` / auto-detected by `sherpa:<dir>`) via sherpa-onnx OfflineRecognizer | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
+| **Server sessions** (`freefall serve --observer --history`): pooled/hedged provider, per-session board/history, background Observer | `src/freefall/server/session.py`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -222,6 +223,24 @@ decision = await reflector.evaluate(goal=..., step=..., frame=frame)
 #    plus the saved history frame as an image, with the live frame last
 ```
 
+## `freefall serve` integration
+
+Every serve session now builds its planner through `make_provider(cfg, get_provider_func=get_provider)`, so `hedge`
+and `max_inflight` apply to app/MCP-driven sessions too, and `Brain` receives the session's shared blackboard.
+
+```bash
+freefall serve --observer --history --host 127.0.0.1 --port 8765
+```
+
+- `--observer` (or config `ripcord_observer = true`): lazily starts one background `observe_frames` task per session
+  on the first `Session.brain()` call, using the first provider's RequestPool at `PRIORITY_OBSERVER`; cancelled in
+  `Session.close()`
+- `--history` (or config `ripcord_history = true`): creates `HistoryStore` at
+  `<data_dir>/ripcord/server-<session-id>/` for that session; `Brain` archives every planner-turn frame and logs
+  actions/observations into the board history
+- Both flags are also accepted on `freefall run` and mapped to the same config fields (`ripcord_observer`,
+  `ripcord_history`)
+
 ## Verification
 
 ```bash
@@ -249,6 +268,9 @@ Recorded runs (2026-12-24):
 - `freefall run --history ...` wrote `history.jsonl` + `frames/frame-000001.jpg`; `freefall ripcord-history <dir>
   --kind frame/action` recalled them
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
+- Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
+  tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,
+  archives 2 frames into its history, and starts/stops the background Observer task on `Session.close()`
 - Real SenseVoice-Small int8 (`sherpa-onnx==2.0.4`, 239 MB model downloaded): 3.7 s Chinese TTS WAV
   ("帮我打开记事本，输入你好") transcribed in 135 ms (+ punctuation) and the first half gave a 71 ms partial
   ("帮我打开记事本"); `freefall run --voice-file ... --stt sensevoice:local --stt-language zh --decider local
@@ -260,7 +282,8 @@ Figures are single-run smoke measurements, not a benchmark.
 ## Roadmap
 
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
-- Expose the server (`freefall serve`) session to the blackboard, Observer and Reflector
+- Run `PostActionReflector` automatically after action batches in `run`/`serve` (currently available as a library
+  component + live-smoke step)
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
   UIA element tables still to verify)
 

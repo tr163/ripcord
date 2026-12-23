@@ -39,6 +39,14 @@ class HedgedProvider:
     def supports_images(self) -> bool:
         return all(getattr(p, "supports_images", False) for p in self.providers)
 
+    @property
+    def supports_audio_in(self) -> bool:
+        return all(getattr(p, "supports_audio_in", False) for p in self.providers)
+
+    def __getattr__(self, name):
+        # Attributes not owned by the racer (e.g. vendor flags) come from the primary.
+        return getattr(self.providers[0], name)
+
     def _make_accept(self, images: Sequence[Frame]) -> Callable[[str], bool]:
         """Explicit accept wins; otherwise a line must be a valid command."""
         if self.accept is not None:
