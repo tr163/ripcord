@@ -25,6 +25,7 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "opencode-go": "opencode-go:deepseek-v4.1-flash-fast",
 }
 
 
@@ -97,6 +98,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "hedge": getattr(args, "hedge", None),
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -383,6 +385,7 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "opencode-go": "OPENCODE_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -918,7 +921,9 @@ async def _run_async(args, cfg: Config) -> int:
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
+    from .ripcord.factory import make_provider
+
+    provider = make_provider(cfg)
     for note in cfg.kept_local:
         out(f"note: {note}")
     decider_spec = cfg.decider
@@ -1474,6 +1479,12 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
+    r.add_argument(
+        "--hedge",
+        action="append",
+        metavar="VENDOR:MODEL",
+        help="Ripcord: race this extra provider on each turn (repeatable); only the first usable line runs",
+    )
     r.add_argument(
         "--decider",
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",

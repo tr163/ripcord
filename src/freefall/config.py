@@ -29,6 +29,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
+    "opencode-go": ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
@@ -49,6 +50,7 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
+    "opencode-go": "https://opencode.ai/inference/go/openai/v1",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
@@ -188,6 +190,10 @@ class Config:
     provider: str = "openrouter:anthropic/claude-haiku-5.5"  # model_picks.json best overall
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
+    # Ripcord: extra provider specs raced alongside `provider` on every turn
+    # (one winner, losers cancelled). Empty = off. Go token limits apply per call.
+    hedge: list[str] = field(default_factory=list)
+    max_inflight: int = 4  # Ripcord request pool concurrency cap
 
     # capture
     max_edge: int = 1280
