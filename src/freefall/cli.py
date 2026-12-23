@@ -1083,67 +1083,84 @@ async def _run_async(args, cfg: Config) -> int:
     voice_task = None
     observer_task = None
     observer_stop = asyncio.Event()
-    try:
-        if args.voice or args.voice_file:
-            from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    chat_mode = bool(getattr(args, "chat", False))
+    chat_rc = None
+    result = None
 
-            try:
-                task_text = await _voice_start(args, cfg, decider, brain, out)
-            except TranscriptionFailed as exc:
-                out(
-                    f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
-                )
-                return 3
-            except VoiceDecisionFailed:
-                out(
-                    "voice decision failed. Speech was transcribed, but the model could not tell "
-                    "whether you were addressing Freefall. Check --decider and try again."
-                )
-                return 3
-            except Exception as exc:
-                out(f"voice input unavailable: {exc}")
-                return 2
-            if task_text is None:
-                out("no utterance addressed to the agent; nothing to do")
-                return 1
-            voice_task = brain._voice_task  # type: ignore[attr-defined]
-        if not task_text:
-            out("nothing to do: pass --text or --voice/--voice-file")
-            return 2
-        # The database outlives this process. A new request owns its notes,
-        # even if a previous command left an unfinished task active.
-        request = tasks.add(task_text, activate=True)
-        brain.note_task_id = request.id
-        out(f"task: {task_text}")
-        if board is not None:
-            from .ripcord.observer import observe_frames
-            from .ripcord.pool import PRIORITY_OBSERVER, PooledProvider
+    def start_observer() -> None:
+        nonlocal observer_task
+        if board is None or observer_task is not None:
+            return
+        from .ripcord.observer import observe_frames
+        from .ripcord.pool import PRIORITY_OBSERVER, PooledProvider
 
-            primary = getattr(provider, "providers", [provider])[0]
-            observer_base = getattr(primary, "provider", primary)
-            pool = getattr(provider, "ripcord_pool", None)
-            if pool is not None:
-                observer_provider = PooledProvider(observer_base, pool, PRIORITY_OBSERVER)
-            else:
-                observer_provider = observer_base
-            observer_task = asyncio.create_task(
-                observe_frames(
-                    board,
-                    ring,
-                    observer_provider,
-                    stop=observer_stop,
-                    on_observation=lambda obs: out(f"observer: {obs.app or '?'} - {obs.summary}"),
-                    on_error=lambda exc: out(f"observer error: {str(exc)[:200]}"),
-                )
+        primary = getattr(provider, "providers", [provider])[0]
+        observer_base = getattr(primary, "provider", primary)
+        pool = getattr(provider, "ripcord_pool", None)
+        if pool is not None:
+            observer_provider = PooledProvider(observer_base, pool, PRIORITY_OBSERVER)
+        else:
+            observer_provider = observer_base
+        observer_task = asyncio.create_task(
+            observe_frames(
+                board,
+                ring,
+                observer_provider,
+                stop=observer_stop,
+                on_observation=lambda obs: out(f"observer: {obs.app or '?'} - {obs.summary}"),
+                on_error=lambda exc: out(f"observer error: {str(exc)[:200]}"),
             )
-        result = await brain.run(task_text)
+        )
+
+    try:
+        if chat_mode:
+            start_observer()
+            from .ripcord.chat import chat_loop
+
+            chat_rc = await chat_loop(brain, tasks, out, history=history)
+        else:
+            if args.voice or args.voice_file:
+                from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+
+                try:
+                    task_text = await _voice_start(args, cfg, decider, brain, out)
+                except TranscriptionFailed as exc:
+                    out(
+                        f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. "
+                        "Nothing to do"
+                    )
+                    return 3
+                except VoiceDecisionFailed:
+                    out(
+                        "voice decision failed. Speech was transcribed, but the model could not tell "
+                        "whether you were addressing Freefall. Check --decider and try again."
+                    )
+                    return 3
+                except Exception as exc:
+                    out(f"voice input unavailable: {exc}")
+                    return 2
+                if task_text is None:
+                    out("no utterance addressed to the agent; nothing to do")
+                    return 1
+                voice_task = brain._voice_task  # type: ignore[attr-defined]
+            if not task_text:
+                out("nothing to do: pass --text or --voice/--voice-file")
+                return 2
+            # The database outlives this process. A new request owns its notes,
+            # even if a previous command left an unfinished task active.
+            request = tasks.add(task_text, activate=True)
+            brain.note_task_id = request.id
+            out(f"task: {task_text}")
+            start_observer()
+            result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
     else:
         # The planner can activate another task or finish this one explicitly.
-        if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
-            tasks.done(request.id)
+        if result is not None and result.status == "done" and (record := tasks.get(request.id)):
+            if record.status != "done":
+                tasks.done(request.id)
     finally:
         if observer_task is not None:
             observer_stop.set()
@@ -1156,6 +1173,17 @@ async def _run_async(args, cfg: Config) -> int:
         if voice_task:
             voice_task.cancel()
         await aclose_all()
+
+    if chat_mode:
+        cs = capturer.stats
+        print(
+            f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
+            f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
+        )
+        print(f"log: {tele.path}")
+        tele.close()
+        tasks.close()
+        return int(chat_rc or 0)
 
     if result.status == "unverified":
         out(
@@ -1331,6 +1359,12 @@ def cmd_run(args) -> int:
     if args.voice_file is not None and not args.voice_file.strip():
         print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)
         return 2
+    if getattr(args, "chat", False) and (args.voice or args.voice_file):
+        print(
+            "chat mode is text-only for now: remove --voice/--voice-file, or run a voice task once with `ripcord run`",
+            file=sys.stderr,
+        )
+        return 2
     if args.voice or args.voice_file:
         from .audio import local_speech
 
@@ -1348,8 +1382,8 @@ def cmd_run(args) -> int:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
     # Before the live confirmation and before capture starts.
-    if not (args.voice or args.voice_file or (args.text or "").strip()):
-        print("nothing to do: pass --text or --voice/--voice-file")
+    if not (getattr(args, "chat", False) or args.voice or args.voice_file or (args.text or "").strip()):
+        print("nothing to do: pass --text, --voice/--voice-file, or use `ripcord chat`")
         return 2
     if args.live:
         cfg.dry_run = False
@@ -1585,6 +1619,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--reflector",
         action="store_true",
         help="Ripcord: run the low-thinking JSON reflector after each action batch",
+    )
+    r.add_argument(
+        "--chat",
+        action="store_true",
+        help="Ripcord: interactive CLI window (one task per line; /help, /history, /quit)",
     )
     r.add_argument(
         "--decider",
@@ -2083,8 +2122,19 @@ def cmd_mcp(args):
     run(args.http)
 
 
+def normalize_argv(argv: list[str]) -> list[str]:
+    """`ripcord chat ...` / `freefall chat ...` -> the run parser with --chat."""
+    args = list(argv)
+    if args and args[0] == "chat":
+        args = ["run", *args[1:]]
+        if "--chat" not in args:
+            args.append("--chat")
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw = list(sys.argv[1:]) if argv is None else list(argv)
+    args = build_parser().parse_args(normalize_argv(raw))
     try:
         return int(args.func(args) or 0)
     except ConfigError as exc:

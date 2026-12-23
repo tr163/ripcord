@@ -235,6 +235,36 @@ decision = await reflector.evaluate(goal=..., step=..., frame=frame)
 #    plus the saved history frame as an image, with the live frame last
 ```
 
+## Interactive CLI window (`ripcord chat`)
+
+`ripcord` is now installed as an alias for the same CLI as `freefall` (`pyproject.toml` `[project.scripts]`), and
+`chat` is a long-lived terminal window that keeps the provider pool, blackboard, history, Observer and Reflector alive
+across tasks:
+
+```powershell
+cd D:\Users\LEGLON-TR\Desktop\ripcord
+.\.venv\Scripts\ripcord.exe chat --provider opencode-go:deepseek-v4.1-flash-fast `
+  --observer --reflector --history --dry-run
+```
+
+```
+Ripcord chat | type a task, /help for commands, /quit to exit. Observer/Reflector stay on across tasks.
+ripcord> open notepad and type hello
+[streaming planner commands, gate lines, result line]
+ripcord> /history        # last 10 archived events (with --history)
+ripcord> /help           # commands and flags
+ripcord> /quit
+```
+
+- Every plain line is submitted as one task on the persistent `Brain` (`brain.run(line)`); task DB records and history
+  continue across lines, and `/history` recalls the shared archive
+- Flags are the same as `ripcord run`: `--provider`, `--hedge`, `--observer`, `--reflector`, `--history`, `--stt`,
+  `--max-turns`, `--dry-run/--live`, etc.; `--text`/`--voice` are single-shot `run` features (chat is text-only for now)
+- `Chat` reads stdin (piped input works too), so it also runs in Windows Terminal / PowerShell like a normal REPL;
+  `/quit`, `/exit`, `/q` or EOF leaves; Ctrl+C during a run exits through the normal cleanup path
+- Implementation: `src/freefall/ripcord/chat.py` (`chat_loop`, injectable `read_line` for tests) +
+  `freefall.cli.normalize_argv(["chat", ...]) -> ["run", ..., "--chat"]`; tests in `tests/test_ripcord_chat.py`
+
 ## `freefall serve` integration
 
 Every serve session now builds its planner through `make_provider(cfg, get_provider_func=get_provider)`, so `hedge`
@@ -279,6 +309,9 @@ Recorded runs (2026-12-24):
   Freefall brain) and finished `done` in 1 turn / 5 commands
 - `freefall run --history ...` wrote `history.jsonl` + `frames/frame-000001.jpg`; `freefall ripcord-history <dir>
   --kind frame/action` recalled them
+- Interactive CLI verified: `printf 'hello\n/help\n/history\n/quit\n' | .venv/Scripts/ripcord.exe chat --provider
+  fake:demo --dry-run --no-tap --quiet --history` ran the task (`result: done after 1 turn(s), 5 command(s)`), printed
+  help, recalled the archived events from `/history`, and exited cleanly; 4 `test_ripcord_chat.py` tests pass
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,
@@ -296,6 +329,7 @@ Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
+- Chat window voice input / live microphone hotkeys (current chat is text-only, one task per line)
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
   UIA element tables still to verify)
