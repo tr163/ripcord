@@ -296,6 +296,7 @@ class RipcordRuntime:
             "live": self.live,
             "provider": getattr(self.provider, "name", None),
             "model": getattr(self.cfg, "provider", None),
+            "reasoning_effort": getattr(self.cfg, "reasoning_effort", "") or "default",
             "hedge": list(getattr(self.cfg, "hedge", []) or []),
             "observer": bool(getattr(self.cfg, "ripcord_observer", False)),
             "reflector": bool(getattr(self.cfg, "ripcord_reflector", False)),

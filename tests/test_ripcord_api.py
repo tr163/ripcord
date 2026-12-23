@@ -229,8 +229,11 @@ def test_runtime_stop_cancels_active_task_and_clears_queue(tmp_path, monkeypatch
 
 
 def test_api_parser_live_and_no_confirm_flags():
-    args = build_parser().parse_args(["api", "--live", "--no-confirm", "--history"])
+    args = build_parser().parse_args(
+        ["api", "--live", "--no-confirm", "--history", "--reasoning-effort", "none"]
+    )
     assert args.live is True and args.no_confirm is True and args.history is True
+    assert args.reasoning_effort == "none"
 
 
 def test_runtime_rejects_task_before_start():

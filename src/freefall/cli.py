@@ -99,6 +99,7 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
         "hedge": getattr(args, "hedge", None),
+        "reasoning_effort": getattr(args, "reasoning_effort", None),
         "ripcord_observer": True if getattr(args, "observer", False) else None,
         "ripcord_history": True if getattr(args, "history", False) else None,
         "ripcord_reflector": True if getattr(args, "reflector", False) else None,
@@ -1646,6 +1647,11 @@ def build_parser() -> argparse.ArgumentParser:
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
     r.add_argument(
+        "--reasoning-effort",
+        choices=["none", "low", "high", "max"],
+        help="planner thinking effort (OpenCode Go default: low; none = fastest)",
+    )
+    r.add_argument(
         "--hedge",
         action="append",
         metavar="VENDOR:MODEL",
@@ -1801,6 +1807,11 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--host", default="127.0.0.1")
     a.add_argument("--port", type=int, default=8791)
     a.add_argument("--provider", help="vendor:model, e.g. opencode-go:deepseek-v4.1-flash-fast")
+    a.add_argument(
+        "--reasoning-effort",
+        choices=["none", "low", "high", "max"],
+        help="planner thinking effort (OpenCode Go default: low; none = fastest)",
+    )
     a.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | ...")
     a.add_argument("--hedge", action="append", metavar="VENDOR:MODEL", help="Ripcord: extra provider to race")
     a.add_argument("--observer", action="store_true", help="Ripcord: read-only Observer on the shared board")

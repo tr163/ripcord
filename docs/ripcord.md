@@ -359,7 +359,9 @@ text`, e.g. a reasoning-only / transport hiccup) is retried once before the run 
 Speed notes: API/GUI runtime injects an efficiency hint into the planner context (batch independent commands, avoid
 unnecessary `inspect`, keep waits short, change approach after a failed step). `--reflector` (low-thinking JSON
 verification after each batch) improves guidance but adds ~1.5–3 s per batch, so leave it off when latency matters.
-Thinking strength defaults to `low`; `reasoning_effort = "none"` is the fastest option.
+Thinking strength defaults to `low`; pass `--reasoning-effort none` on `run`/`api`/`gui` (or set
+`reasoning_effort = "none"` in config) to turn thinking off for the fastest first command line. The non-fast
+`opencode-go:deepseek-v4.1-flash` (1214) is the stronger planner; `deepseek-v4.1-flash-fast` is the latency variant.
 
 ### Long tasks and concurrency safety
 
