@@ -101,6 +101,7 @@ def _config_from_args(args) -> Config:
         "hedge": getattr(args, "hedge", None),
         "ripcord_observer": True if getattr(args, "observer", False) else None,
         "ripcord_history": True if getattr(args, "history", False) else None,
+        "ripcord_reflector": True if getattr(args, "reflector", False) else None,
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -1002,11 +1003,23 @@ async def _run_async(args, cfg: Config) -> int:
         history_dir = Path(cfg.data_dir) / "ripcord" / time.strftime("session-%Y%m%d-%H%M%S")
         history = HistoryStore(history_dir)
         out(f"history: {history_dir}")
+    use_reflector = getattr(args, "reflector", False) or getattr(cfg, "ripcord_reflector", False)
     board = (
         Blackboard(history=history)
-        if (history is not None or getattr(args, "observer", False) or getattr(cfg, "ripcord_observer", False))
+        if (
+            history is not None
+            or use_reflector
+            or getattr(args, "observer", False)
+            or getattr(cfg, "ripcord_observer", False)
+        )
         else None
     )
+    reflector = None
+    if use_reflector and board is not None:
+        from .ripcord.factory import make_reflector
+
+        reflector = make_reflector(cfg, board, base_provider=provider)
+        out(f"reflector: low-thinking {cfg.provider}")
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1024,6 +1037,7 @@ async def _run_async(args, cfg: Config) -> int:
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
         board=board,
+        reflector=reflector,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1568,6 +1582,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ripcord: persist timestamped history.jsonl + frames/ archive under data_dir/ripcord",
     )
     r.add_argument(
+        "--reflector",
+        action="store_true",
+        help="Ripcord: run the low-thinking JSON reflector after each action batch",
+    )
+    r.add_argument(
         "--decider",
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
     )
@@ -1677,6 +1696,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--history",
         action="store_true",
         help="Ripcord: persist history.jsonl + frames/ per serve session under data_dir/ripcord",
+    )
+    serve.add_argument(
+        "--reflector",
+        action="store_true",
+        help="Ripcord: run the low-thinking JSON reflector after action batches in serve sessions",
     )
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(

@@ -399,7 +399,12 @@ class Session:
         # Ripcord: optional shared blackboard/history per serve session.
         self.board = None
         self._observer_task = None
-        if getattr(cfg, "ripcord_observer", False) or getattr(cfg, "ripcord_history", False):
+        self._reflector = None
+        if (
+            getattr(cfg, "ripcord_observer", False)
+            or getattr(cfg, "ripcord_history", False)
+            or getattr(cfg, "ripcord_reflector", False)
+        ):
             from ..ripcord.board import Blackboard
 
             history = None
@@ -1044,6 +1049,12 @@ class Session:
 
             chosen_provider = make_provider(cfg, get_provider_func=get_provider)
         self._ensure_observer(chosen_provider)
+        if self.board is not None and getattr(cfg, "ripcord_reflector", False) and self._reflector is None:
+            from ..ripcord.factory import make_reflector
+
+            self._reflector = make_reflector(
+                cfg, self.board, base_provider=chosen_provider, get_provider_func=get_provider
+            )
         b = SessionBrain(
             provider=chosen_provider,
             decider=decision,
@@ -1060,6 +1071,7 @@ class Session:
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             board=self.board,
+            reflector=self._reflector,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),

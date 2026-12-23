@@ -196,6 +196,7 @@ class Config:
     max_inflight: int = 4  # Ripcord request pool concurrency cap
     ripcord_observer: bool = False  # serve/run: background read-only screen Observer on the shared board
     ripcord_history: bool = False  # serve/run: persist history.jsonl + frames/ archive
+    ripcord_reflector: bool = False  # serve/run: low-thinking JSON reflector after each action batch
 
     # capture
     max_edge: int = 1280

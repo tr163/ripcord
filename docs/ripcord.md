@@ -21,6 +21,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **SenseVoice local STT** (`sensevoice:<dir>` / auto-detected by `sherpa:<dir>`) via sherpa-onnx OfflineRecognizer | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
 | **Server sessions** (`freefall serve --observer --history`): pooled/hedged provider, per-session board/history, background Observer | `src/freefall/server/session.py`, `cli.py` |
+| **Automatic Reflector** (`--reflector` on `run`/`serve`, config `ripcord_reflector`) after each action batch | `src/freefall/brain/loop.py`, `ripcord/factory.py`, `cli.py`, `server/session.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -164,9 +165,20 @@ implementation, no source copied):
    # decision.task_completed / should_continue / next_action_plan / note; also written to board.reflection
    ```
 
-   Configure the reflector provider with `reasoning_effort = "low"` (OpenCode Go passes it through). Invalid JSON
-   falls back conservatively to `task_completed=False, should_continue=True` and records the parse error in `note`.
-   `render_context()` now includes a `[reflector]` block for the actor's next turn.
+Configure the reflector provider with `reasoning_effort = "low"` (OpenCode Go passes it through). Invalid JSON
+falls back conservatively to `task_completed=False, should_continue=True` and records the parse error in `note`.
+`render_context()` now includes a `[reflector]` block for the actor's next turn.
+
+**Automatic post-action reflection** (`--reflector`, config `ripcord_reflector = true`; also on `serve`):
+`make_reflector(cfg, board, base_provider=...)` builds the low-thinking provider (copying the main provider's
+`x-opencode-session` for shared prefix cache) and `Brain` runs it after every batch that emitted commands, when the
+planner did not already say `done`:
+
+- `task_completed=true, should_continue=false` → the run ends immediately with `status="done"` and the reflector's
+  note as summary (no extra planner turn)
+- `should_continue=true` with `next_action_plan` → the plan is appended to the planner's feedback for the next turn
+- invalid JSON / provider error → logged (`reflection` / `reflector_error`), the normal loop continues
+- the verdict is written to `board.reflection` and logged in telemetry
 
 2. **Byte-identical system prompt + session id across fast and slow calls** to maximize prefix caching: the Go
    provider already sends a stable `x-opencode-session`, so using the same provider session for actor and reflector
@@ -271,6 +283,9 @@ Recorded runs (2026-12-24):
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,
   archives 2 frames into its history, and starts/stops the background Observer task on `Session.close()`
+- Automatic Reflector tests (`test_ripcord_brain_reflector.py`): verified completion ends the run in one planner turn;
+  a `should_continue` plan reaches the next planner prompt; planner-emitted `done` skips the reflector; reflector
+  failures do not end the run; `make_reflector` passes `reasoning_effort="low"` and shares the Go session id
 - Real SenseVoice-Small int8 (`sherpa-onnx==2.0.4`, 239 MB model downloaded): 3.7 s Chinese TTS WAV
   ("帮我打开记事本，输入你好") transcribed in 135 ms (+ punctuation) and the first half gave a 71 ms partial
   ("帮我打开记事本"); `freefall run --voice-file ... --stt sensevoice:local --stt-language zh --decider local
@@ -282,10 +297,9 @@ Figures are single-run smoke measurements, not a benchmark.
 ## Roadmap
 
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
-- Run `PostActionReflector` automatically after action batches in `run`/`serve` (currently available as a library
-  component + live-smoke step)
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
   UIA element tables still to verify)
+- Optional reflector recursion / budget caps when many batches run in a row
 
 ## Lineage
 

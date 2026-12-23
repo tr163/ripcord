@@ -585,6 +585,7 @@ class Brain:
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
         board=None,
+        reflector=None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -595,6 +596,8 @@ class Brain:
         self.frame_ready = frame_ready
         # Ripcord shared blackboard (freefall.ripcord.board.Blackboard) or None.
         self.board = board
+        # Ripcord post-action low-thinking reflector (freefall.ripcord.reflector.PostActionReflector) or None.
+        self.reflector = reflector
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -2934,6 +2937,47 @@ class Brain:
         Guide); AgentActing when another run holds it."""
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
+    async def _reflect_after_turn(self, turn: int, result: RunResult, n_cmds: int) -> bool:
+        """Ripcord: ask the low-thinking reflector after a batch; True ends the run."""
+        from ..ripcord.board import ActionRecord
+
+        board = self.board
+        if board is not None and getattr(self.reflector, "board", None) is None:
+            self.reflector.board = board
+        if board is not None:
+            actions = list(board.snapshot().actions[-max(0, n_cmds) :])
+            observation = board.snapshot().observation
+        else:
+            actions = [ActionRecord(t=self.clock.now(), line=f"(command {i + 1})", ok=True) for i in range(n_cmds)]
+            observation = None
+        frame = self.ring.newest()
+        decision = await self.reflector.evaluate(
+            goal=self.task, step=turn, actions=actions, observation=observation, frame=frame
+        )
+        self._log(
+            "reflection",
+            turn=turn,
+            task_completed=decision.task_completed,
+            should_continue=decision.should_continue,
+            next_action_plan=decision.next_action_plan,
+            note=decision.note,
+        )
+        self.print(
+            f"reflector: completed={decision.task_completed} continue={decision.should_continue} "
+            f"next={decision.next_action_plan!r}"
+        )
+        if decision.task_completed and not decision.should_continue:
+            result.status = "done"
+            result.summary = decision.note or "reflector verified completion"
+            return True
+        if decision.should_continue and decision.next_action_plan:
+            self.feedback.append(
+                f"Low-thinking reflector: task is not verified complete yet. Next plan: {decision.next_action_plan}"
+            )
+        elif not decision.should_continue and not decision.task_completed and decision.note:
+            self.feedback.append(f"Low-thinking reflector: blocked or waiting for the user ({decision.note}).")
+        return False
+
     async def _run(self, task: str) -> RunResult:
         self.task = task
         if self.board is not None:
@@ -3081,6 +3125,12 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.reflector is not None and n > 0 and self._done_summary is None:
+                try:
+                    if await self._reflect_after_turn(turn, result, n):
+                        break
+                except Exception as exc:  # noqa: BLE001 - a reflector failure must not end the task
+                    self._log("reflector_error", turn=turn, error=error_text(exc, limit=300))
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
