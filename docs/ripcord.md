@@ -37,8 +37,8 @@ freefall run --provider opencode-go:deepseek-v4.1-flash-fast --dry-run --text "o
 
 - Base URL: `https://opencode.ai/inference/go/openai/v1` (override with `FREEFALL_OPENCODE_GO_BASE_URL` or config `[base_urls]`)
 - Model input: text + images; Ripcord keeps Freefall's per-line command grammar and 0-1000 coordinate grid for DeepSeek
-- Default: thinking disabled (`reasoning_effort: "none"`) for fastest first command line; set `reasoning_effort = "low"` in
-  config to trade a little latency for thinking
+- Default: light thinking (`reasoning_effort: "low"`); set `reasoning_effort = "none"` in config to disable thinking
+  for the fastest first command line, or `"high"` / `"max"` for harder tasks
 - Sends `User-Agent: ripcord/0.1` and a stable `x-opencode-session` header (override with `RIPCORD_SESSION_ID`)
 - Go subscription usage limits apply; `hedge` multiplies token use per turn
 - Each OpenCode Go response carries `usage.opencode` (`billing_source`, `allowance`, token breakdown); Ripcord records

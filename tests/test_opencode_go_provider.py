@@ -64,7 +64,7 @@ def test_opencode_go_streams_text_and_hides_reasoning(mock, monkeypatch):
     body = json.loads(req.content)
     assert body["model"] == "deepseek-v4.1-flash-fast"
     assert body["stream"] is True
-    assert body["reasoning_effort"] == "none"
+    assert body["reasoning_effort"] == "low"  # Ripcord default thinking strength
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
 
@@ -80,7 +80,14 @@ def test_opencode_go_session_header_is_stable_and_overridable(mock, monkeypatch)
 
 
 def test_opencode_go_reasoning_effort_override(mock, monkeypatch):
-    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "done\n"}}]}]))
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "done\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1}},
+            ]
+        )
+    )
     monkeypatch.setenv("OPENCODE_API_KEY", "k")
     cfg = Config(reasoning_effort="low")
     p = get_provider("opencode-go:deepseek-v4.1-flash-fast", cfg)
@@ -88,6 +95,10 @@ def test_opencode_go_reasoning_effort_override(mock, monkeypatch):
     body = json.loads(seen[0].content)
     assert body["reasoning_effort"] == "low"
     assert "thinking" not in body
+    # explicit "none" turns thinking off for the fastest possible first line
+    p_off = get_provider("opencode-go:deepseek-v4.1-flash-fast", Config(reasoning_effort="none"))
+    collect(p_off, images=())
+    assert json.loads(seen[1].content)["reasoning_effort"] == "none"
 
 
 def test_opencode_go_needs_its_key(mock, monkeypatch):

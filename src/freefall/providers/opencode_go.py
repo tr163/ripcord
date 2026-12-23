@@ -56,10 +56,10 @@ class OpenCodeGoProvider(OpenAICompatibleProvider):
         if self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
         else:
-            # DeepSeek V4.1 Flash thinks at high effort by default, which delays
-            # the first command line. `none` is the OpenAI-compatible spelling
-            # the Go gateway accepts to turn it off.
-            p["reasoning_effort"] = "none"
+            # Ripcord default: light thinking ("low"). Users can set
+            # reasoning_effort = "none" in the config for the fastest first
+            # command line, or "high"/"max" for harder tasks.
+            p["reasoning_effort"] = "low"
         if response_format is not None:
             p["response_format"] = response_format
         return p
