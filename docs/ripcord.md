@@ -17,6 +17,8 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **RequestPool** — priority + in-flight limit + per-minute budget guard | `src/freefall/ripcord/pool.py` |
 | **PooledProvider** — every planner/observer/hedge stream holds a RequestPool slot (`max_inflight` now enforced) | `src/freefall/ripcord/pool.py`, `factory.py` |
 | **Go usage/allowance** parsing on every response + `freefall ripcord-usage` command | `src/freefall/providers/base.py`, `opencode_go.py`, `src/freefall/ripcord/usage.py` |
+| **PostActionReflector** — low-thinking strict-JSON verifier/planner on the blackboard (MiniSkydive-inspired dual mode) | `src/freefall/ripcord/reflector.py` |
+| **SenseVoice local STT** (`sensevoice:<dir>` / auto-detected by `sherpa:<dir>`) via sherpa-onnx OfflineRecognizer | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -139,6 +141,40 @@ freefall run --voice --stt sherpa:local --provider opencode-go:deepseek-v4.1-fla
 recognizer stream over the utterance on each partial/final call; `voice_stays_local(Config(stt="sherpa:local"))`
 is true. The streaming `SherpaStreamingSTT` above remains available for custom loops that want in-place partials.
 
+## Borrowed from MiniSkydive (open-source full-duplex agent, Apache-2.0)
+
+[MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) (MiG-NJU, Apache-2.0, arXiv:2612.35593) explores a
+full-duplex desktop agent with the same DeepSeek-V4.1-Flash backbone. Ripcord borrows these **ideas** (independent
+implementation, no source copied):
+
+1. **Dual mode on one model**: a fast no-CoT actor streams command lines that execute immediately; a separate
+   **low-thinking JSON Reflector** checks the goal against the latest screen and returns strict
+   `task_completed / should_continue / next_action_plan`. Implemented as `PostActionReflector`:
+
+   ```python
+   from freefall.ripcord.reflector import PostActionReflector
+
+   reflector = PostActionReflector(low_thinking_provider, board)
+   decision = await reflector.evaluate(goal="click Save changes", step=1, frame=frame)
+   # decision.task_completed / should_continue / next_action_plan / note; also written to board.reflection
+   ```
+
+   Configure the reflector provider with `reasoning_effort = "low"` (OpenCode Go passes it through). Invalid JSON
+   falls back conservatively to `task_completed=False, should_continue=True` and records the parse error in `note`.
+   `render_context()` now includes a `[reflector]` block for the actor's next turn.
+
+2. **Byte-identical system prompt + session id across fast and slow calls** to maximize prefix caching: the Go
+   provider already sends a stable `x-opencode-session`, so using the same provider session for actor and reflector
+   shares the cached prefix (Go cached reads are much cheaper than uncached input).
+
+3. **Local SenseVoice-Small int8 STT**: `sherpa-onnx` `OfflineRecognizer.from_sense_voice` with the model folder
+   (`model.int8.onnx` + `tokens.txt`, e.g. `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`).
+   `--stt sensevoice:<dir>` / `RIPCORD_SENSEVOICE_DIR`, or `sherpa:<dir>` auto-detects it by file contents;
+   partial/final calls transcribe the growing utterance buffer off the event loop. Audio stays local.
+
+Still on the roadmap from MiniSkydive: persistent timestamped `history.txt` / frame archive with `recall_history`
+style range queries, and proactive re-triggering on screen changes.
+
 ## Verification
 
 ```bash
@@ -153,11 +189,13 @@ export OPENCODE_API_KEY="oc_sk_..."
 ```
 
 Recorded runs (2026-12-24):
-- Observer: described the screen and produced 6 elements in ~2.0 s; Go usage recorded as 723 input / 209 output
-  tokens, `billing_source=go`, `allowance=0.00083862`
+- Observer: described the screen and produced 6 elements in ~2.2 s; Go usage recorded as 723 input / 209 output
+  tokens, `billing_source=go`, `allowance=0.0014031`
 - Hedged planner (`deepseek-v4.1-flash-fast` raced with `deepseek-v4.1-flash` through the shared RequestPool):
-  fast winner, first valid command line at ~1.2 s: `click 901 897` (0-1000 grid on the "Save changes" button) +
+  fast winner, first valid command line at ~1.1 s: `click 902 896` (0-1000 grid on the "Save changes" button) +
   `done "Clicked the 'Save changes' button."`; pool `inflight` returned to 0 after the turn
+- Low-thinking Reflector (`reasoning_effort=low`, same fast model): ~1.5 s, valid strict JSON verdict with
+  `task_completed / should_continue / next_action_plan / note`, written to `board.reflection`
 - Listener start/restart/queue transitions passed
 - `freefall run --provider fake:demo --dry-run --no-tap --max-turns 1` ran end-to-end on Windows (mss capture +
   Freefall brain) and finished `done` in 1 turn / 5 commands
@@ -167,9 +205,10 @@ Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
-- Try a real sherpa-onnx streaming model end-to-end with the microphone (`sherpa` backend is wired into `--stt` and
-  `voice_stays_local`; model download / mic test pending)
-- Expose the server (`freefall serve`) session to the blackboard and Observer
+- Try a real sherpa-onnx SenseVoice / streaming model end-to-end with the microphone (backends are wired into `--stt`;
+  model download and mic test pending)
+- Persistent timestamped history + frame archive (`history.jsonl`/frames) and recall queries (MiniSkydive-inspired)
+- Expose the server (`freefall serve`) session to the blackboard, Observer and Reflector
 - Priority/cancellation tests for observer-vs-hedge contention under `max_inflight=1`
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
   UIA element tables still to verify)

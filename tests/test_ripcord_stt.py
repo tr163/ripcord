@@ -6,7 +6,14 @@ import pytest
 
 from freefall.audio.stt import make_stt, voice_stays_local
 from freefall.config import Config
-from freefall.ripcord.stt import SherpaBatchSTT, SherpaStreamingSTT, TranscriptEvent, pcm16_to_float
+from freefall.ripcord.stt import (
+    SenseVoiceSTT,
+    SherpaBatchSTT,
+    SherpaStreamingSTT,
+    TranscriptEvent,
+    open_local_stt,
+    pcm16_to_float,
+)
 
 
 class FakeResult:
@@ -149,3 +156,51 @@ def test_make_stt_sherpa_from_env_model_dir(tmp_path, monkeypatch):
     stt = make_stt("sherpa:local", Config())
     assert isinstance(stt, SherpaBatchSTT) and stt.name == "sherpa:local"
     assert asyncio.run(stt.transcribe(b"\x00\x10" * 800, 16000)) == "搜bilbil"
+
+
+class FakeOfflineStream:
+    def __init__(self):
+        self.accepted = []
+        self.result = types.SimpleNamespace(text="")
+
+    def accept_waveform(self, sample_rate, samples):
+        self.accepted.append((sample_rate, len(samples)))
+
+
+class FakeSenseVoiceRecognizer:
+    def __init__(self, text):
+        self.text = text
+        self.streams = 0
+
+    def create_stream(self):
+        self.streams += 1
+        return FakeOfflineStream()
+
+    def decode_stream(self, stream):
+        stream.result.text = self.text
+
+
+def test_make_stt_sensevoice_auto_detects_offline_model(tmp_path, monkeypatch):
+    (tmp_path / "model.int8.onnx").write_bytes(b"x")
+    (tmp_path / "tokens.txt").write_text("x", encoding="utf-8")
+    calls = {}
+
+    class FakeOfflineRecognizer:
+        @staticmethod
+        def from_sense_voice(**kwargs):
+            calls.update(kwargs)
+            return FakeSenseVoiceRecognizer("打开设置")
+
+    monkeypatch.setitem(
+        sys.modules, "sherpa_onnx", types.SimpleNamespace(OfflineRecognizer=FakeOfflineRecognizer)
+    )
+    monkeypatch.setenv("RIPCORD_SENSEVOICE_DIR", str(tmp_path))
+    stt = make_stt("sensevoice:local", Config(stt_language="zh"))
+    assert isinstance(stt, SenseVoiceSTT) and stt.name == "sensevoice:local"
+    assert calls["language"] == "zh" and calls["use_itn"] is True
+    assert calls["model"].endswith("model.int8.onnx")
+    assert asyncio.run(stt.transcribe(b"\x00\x10" * 800, 16000)) == "打开设置"
+    assert asyncio.run(stt.transcribe(b"\x00\x10" * 10, 16000)) == ""  # too short: skipped
+    assert voice_stays_local(Config(stt="sensevoice:local")) is True
+    picked = open_local_stt(tmp_path, name="sherpa:local", language="zh")
+    assert isinstance(picked, SenseVoiceSTT)

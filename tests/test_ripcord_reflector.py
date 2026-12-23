@@ -1,0 +1,73 @@
+import asyncio
+
+import pytest
+
+from freefall.providers.base import Frame
+from freefall.ripcord.board import ActionRecord, Blackboard, Observation, render_context
+from freefall.ripcord.reflector import PostActionReflector, ReflectionDecision, parse_reflection_json
+
+
+def test_parse_reflection_json_accepts_fences_prose_and_aliases():
+    raw = '```json\n{"task_completed": true, "should_continue": false, "next_action_plan": "", "note": "done"}\n```'
+    d = parse_reflection_json(raw, t=1.0)
+    assert d == ReflectionDecision(True, False, "", "done", 1.0)
+    prose = 'Here is my verdict: {"task_completed": false, "need_continue": true, "next_step": "click Save"} thanks'
+    d2 = parse_reflection_json(prose)
+    assert d2.task_completed is False and d2.should_continue is True and d2.next_action_plan == "click Save"
+    with pytest.raises(ValueError):
+        parse_reflection_json("no json here")
+    with pytest.raises(ValueError, match="boolean"):
+        parse_reflection_json('{"task_completed": "yes", "should_continue": true}')
+
+
+class FakeReflectProvider:
+    name = "fake:reflect"
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.calls = []
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800, response_format=None):
+        self.calls.append((messages, images, max_tokens))
+        for c in self.chunks:
+            yield c
+
+
+def test_reflector_prompt_contains_goal_actions_observation_and_board():
+    board = Blackboard()
+    obs = Observation(t=1.0, app="Editor", summary="saved banner visible", changes=("banner shown",))
+    board.publish_observation(obs)
+    board.record_action(ActionRecord(t=2.0, line="click 10 10", ok=True, detail="queued"))
+    provider = FakeReflectProvider(
+        ['{"task_completed": true, "should_continue": false, "next_action_plan": "", "note": "banner visible"}']
+    )
+    frame = Frame(b"jpeg", 100, 50, 3.0)
+    reflector = PostActionReflector(provider, board, clock=lambda: 9.0)
+    decision = asyncio.run(
+        reflector.evaluate(
+            goal="click Save", step=2, actions=[ActionRecord(t=2.0, line="click 10 10", ok=True)], frame=frame
+        )
+    )
+    assert decision == ReflectionDecision(True, False, "", "banner visible", 9.0)
+    messages, images, _ = provider.calls[0]
+    prompt = messages[1].content
+    assert "Goal: click Save" in prompt and "Completed step: 2" in prompt
+    assert "click 10 10 -> ok" in prompt and "saved banner visible" in prompt
+    assert "[ripcord board]" not in prompt  # render_context has no header; board content is included directly
+    assert "[recent actions]" in prompt and "banner visible" in prompt
+    assert images == [frame]
+    snap = board.snapshot()
+    assert snap.reflection is not None and snap.reflection.task_completed is True
+    assert snap.reflection.step == 2 and snap.reflection.goal == "click Save"
+    assert "[reflector] done step=2" in render_context(snap)
+
+
+def test_reflector_invalid_json_falls_back_conservatively_and_records_board():
+    board = Blackboard()
+    provider = FakeReflectProvider(["not json"])
+    decision = asyncio.run(PostActionReflector(provider, board, clock=lambda: 5.0).evaluate(goal="g", step=1))
+    assert decision.task_completed is False and decision.should_continue is True
+    assert "invalid reflection JSON" in decision.note
+    ref = board.snapshot().reflection
+    assert ref is not None and ref.task_completed is False and ref.should_continue is True
+    assert "Inspect the latest" in ref.next_action_plan

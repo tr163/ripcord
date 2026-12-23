@@ -32,6 +32,7 @@ from freefall.ripcord.factory import make_provider
 from freefall.ripcord.listener import QUEUE, RESTART, START, Listener
 from freefall.ripcord.observer import WorldObserver
 from freefall.ripcord.pool import PRIORITY_OBSERVER, PooledProvider
+from freefall.ripcord.reflector import PostActionReflector
 
 W, H = 1280, 720
 
@@ -148,7 +149,30 @@ async def run_live(args) -> int:
     assert any(c.verb == "click" for c in commands), "planner did not emit a click command"
     assert all(c.verb != "click" or (0 <= c.args.get("x", -1) <= W and 0 <= c.args.get("y", -1) <= H) for c in commands)
 
-    # ---- 3. local Listener state machine (no model) ---------------------------
+    # ---- 3. post-action low-thinking Reflector (JSON verdict) -----------------
+    board.record_action(ActionRecord(t=0.0, line=commands[0].raw, ok=True, detail="dry-run smoke"))
+    reflect_cfg = Config()
+    reflect_cfg.reasoning_effort = "low"
+    reflect_provider = get_provider(f"opencode-go:{args.model}", reflect_cfg)
+    reflector = PostActionReflector(reflect_provider, board)
+    t0 = time.perf_counter()
+    decision = await reflector.evaluate(
+        goal="click the 'Save changes' button on the settings page",
+        step=1,
+        actions=list(board.snapshot().actions),
+        frame=frame,
+    )
+    ref_ms = (time.perf_counter() - t0) * 1000
+    print(f"\n[reflector] {ref_ms:.0f} ms | completed={decision.task_completed} "
+          f"continue={decision.should_continue} plan={decision.next_action_plan!r} note={decision.note!r}")
+    assert board.snapshot().reflection is not None, "reflector did not write the blackboard"
+    assert not decision.note.startswith("invalid reflection JSON"), "reflector returned invalid JSON"
+    assert isinstance(decision.task_completed, bool) and isinstance(decision.should_continue, bool)
+    refl_timing = getattr(reflect_provider, "timing", None)
+    print(f"[reflector] tokens in/out={refl_timing.input_tokens}/{refl_timing.output_tokens} "
+          f"allowance={refl_timing.allowance}")
+
+    # ---- 4. local Listener state machine (no model) ---------------------------
     li = Listener(coalesce_s=0.25)
     d1 = li.voice_partial("帮我打开设置", 0.0)
     assert d1 is not None and d1.kind == START
@@ -162,7 +186,6 @@ async def run_live(args) -> int:
     assert d3 is not None and d3.kind == QUEUE
     print(f"\n[listener] start->{d1.text!r} restart->{d2.text!r} queue->{d3.text!r} OK")
 
-    board.record_action(ActionRecord(t=1.0, line=commands[0].raw, ok=True, detail="dry-run smoke"))
     print("\nLIVE SMOKE OK")
     return 0
 

@@ -9,6 +9,8 @@ an endpoint emits a final event and resets the stream for the next utterance.
 from __future__ import annotations
 
 import array
+import asyncio
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -172,3 +174,96 @@ class SherpaBatchSTT:
             self._rec.decode_stream(stream)
         result = self._rec.get_result(stream)
         return str(getattr(result, "text", result) or "").strip()
+
+
+def load_sense_voice_recognizer(model_dir, *, num_threads: int = 0, language: str = "", use_itn: bool = True):
+    """Build a sherpa-onnx SenseVoice offline recognizer (bilingual zh/en/...).
+
+    Model folder needs `model.int8.onnx` (preferred) or `model.onnx`, plus `tokens.txt`,
+    e.g. csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.
+    """
+    directory = Path(model_dir)
+    model = directory / "model.int8.onnx"
+    if not model.is_file():
+        model = directory / "model.onnx"
+    tokens = directory / "tokens.txt"
+    if not model.is_file() or not tokens.is_file():
+        raise ValueError(
+            f"SenseVoice model folder {directory} needs model.int8.onnx (or model.onnx) and tokens.txt"
+        )
+    try:
+        import sherpa_onnx  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError("sherpa-onnx is not installed; run: pip install sherpa-onnx") from exc
+    threads = int(num_threads) if num_threads else max(2, min(4, os.cpu_count() or 4))
+    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+        model=str(model),
+        tokens=str(tokens),
+        num_threads=threads,
+        language=language,
+        use_itn=use_itn,
+        debug=False,
+    )
+
+
+class SenseVoiceSTT:
+    """Local SenseVoice-Small STT (batch transcribe, sherpa-onnx).
+
+    Inspired by MiniSkydive's built-in on-device ASR: partial calls simply
+    transcribe the growing utterance buffer, so the existing Freefall voice
+    pipeline gets local zh/en partials with no API key and no hosted audio.
+    """
+
+    key_missing = False
+
+    def __init__(self, recognizer, *, name: str = "sensevoice:local", sample_rate: int = 16000) -> None:
+        self._rec = recognizer
+        self.name = name
+        self.sample_rate = int(sample_rate)
+
+    @classmethod
+    def from_model_dir(
+        cls,
+        model_dir,
+        *,
+        name: str = "sensevoice:local",
+        sample_rate: int = 16000,
+        language: str = "",
+        num_threads: int = 0,
+        use_itn: bool = True,
+    ) -> SenseVoiceSTT:
+        recognizer = load_sense_voice_recognizer(
+            model_dir, num_threads=num_threads, language=language, use_itn=use_itn
+        )
+        return cls(recognizer, name=name, sample_rate=sample_rate)
+
+    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+        if len(pcm) < 320:
+            return ""
+        if rate != self.sample_rate:
+            from ..audio.sources import resample
+
+            pcm = resample(pcm, rate, self.sample_rate)
+        samples = pcm16_to_float(pcm)
+        if not samples:
+            return ""
+        stream = self._rec.create_stream()
+        stream.accept_waveform(self.sample_rate, samples)
+        self._rec.decode_stream(stream)
+        result = getattr(stream, "result", None)
+        text = getattr(result, "text", None)
+        if text is None:
+            res = self._rec.get_result(stream) if hasattr(self._rec, "get_result") else None
+            text = getattr(res, "text", res)
+        return str(text or "").strip()
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        return await asyncio.to_thread(self._transcribe_sync, pcm, rate)
+
+
+def open_local_stt(model_dir, *, name: str = "sherpa:local", language: str = ""):
+    """Pick SenseVoice (model*.onnx) or a streaming transducer (encoder/decoder/joiner) by folder contents."""
+    directory = Path(model_dir)
+    if (directory / "model.int8.onnx").is_file() or (directory / "model.onnx").is_file():
+        return SenseVoiceSTT.from_model_dir(model_dir, name=name, language=language)
+    return SherpaBatchSTT.from_model_dir(model_dir, name=name)

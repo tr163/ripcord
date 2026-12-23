@@ -20,6 +20,7 @@ USER_AGENT = "ripcord/0.1"
 
 class OpenCodeGoProvider(OpenAICompatibleProvider):
     vendor = "opencode-go"
+    supports_response_format = True
 
     def __init__(self, model: str, api_key: str | None, base_url: str, reasoning_effort: str = ""):
         super().__init__(model, api_key, base_url)
@@ -47,7 +48,9 @@ class OpenCodeGoProvider(OpenAICompatibleProvider):
             source = meta.get("billing_source")
             self.timing.billing_source = str(source) if source is not None else None
 
-    def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+    def payload(
+        self, messages: list[Message], images: Sequence[Frame], max_tokens: int, response_format: dict | None = None
+    ) -> dict:
         p = super().payload(messages, images, max_tokens)
         p.pop("thinking", None)
         if self.reasoning_effort:
@@ -57,6 +60,8 @@ class OpenCodeGoProvider(OpenAICompatibleProvider):
             # the first command line. `none` is the OpenAI-compatible spelling
             # the Go gateway accepts to turn it off.
             p["reasoning_effort"] = "none"
+        if response_format is not None:
+            p["response_format"] = response_format
         return p
 
 

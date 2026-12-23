@@ -8,12 +8,14 @@ from .board import (
     FrameMark,
     Intent,
     Observation,
+    Reflection,
     render_context,
 )
 from .hedge import HedgedProvider
 from .listener import Listener
 from .observer import WorldObserver
 from .pool import BudgetExceeded, RequestPool
+from .reflector import PostActionReflector, ReflectionDecision, parse_reflection_json
 from .stt import SherpaStreamingSTT, TranscriptEvent
 
 __all__ = [
@@ -26,9 +28,13 @@ __all__ = [
     "Intent",
     "Listener",
     "Observation",
+    "PostActionReflector",
+    "Reflection",
+    "ReflectionDecision",
     "RequestPool",
     "SherpaStreamingSTT",
     "TranscriptEvent",
     "WorldObserver",
+    "parse_reflection_json",
     "render_context",
 ]

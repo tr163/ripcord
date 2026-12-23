@@ -10,9 +10,10 @@
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
-  sherpa:<model-dir>, sherpa:local
-                          local sherpa-onnx streaming model, no key, audio stays here
-                          (sherpa:local reads RIPCORD_SHERPA_DIR)
+  sherpa:<model-dir>, sherpa:local, sensevoice:<model-dir>, sensevoice:local
+                          local sherpa-onnx model, no key, audio stays here
+                          (sherpa:local / sensevoice:local read RIPCORD_SHERPA_DIR / RIPCORD_SENSEVOICE_DIR;
+                          a folder with model*.onnx uses SenseVoice, otherwise a streaming transducer)
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -416,7 +417,7 @@ def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
     streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] in (LOCAL_VENDOR, "sherpa") or is_local(config.stt)
+    return split_spec(config.stt)[0] in (LOCAL_VENDOR, "sherpa", "sensevoice") or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -436,15 +437,17 @@ def make_stt(spec: str, config: Config) -> STT:
         return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
-    if vendor == "sherpa":
+    if vendor in ("sherpa", "sensevoice"):
         import os
 
-        from ..ripcord.stt import SherpaBatchSTT
+        from ..ripcord.stt import open_local_stt
 
-        model_dir = model if model and model != "local" else os.environ.get("RIPCORD_SHERPA_DIR", "")
+        env_dir = os.environ.get("RIPCORD_SHERPA_DIR" if vendor == "sherpa" else "RIPCORD_SENSEVOICE_DIR", "")
+        model_dir = model if model and model != "local" else env_dir or os.environ.get("RIPCORD_SHERPA_DIR", "")
         if not model_dir:
             raise ValueError(
-                "sherpa speech-to-text needs a model folder: use --stt sherpa:<dir> or set RIPCORD_SHERPA_DIR"
+                f"{vendor} speech-to-text needs a model folder: use --stt {vendor}:<dir> or set "
+                f"{'RIPCORD_SHERPA_DIR' if vendor == 'sherpa' else 'RIPCORD_SENSEVOICE_DIR'}"
             )
-        return SherpaBatchSTT.from_model_dir(model_dir, name=f"sherpa:{model or 'local'}")
+        return open_local_stt(model_dir, name=f"{vendor}:{model or 'local'}", language=language or "")
     raise ValueError(f"unknown STT {spec!r}")

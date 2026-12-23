@@ -34,9 +34,9 @@ def mock(monkeypatch):
     return install
 
 
-def collect(provider, images=(FRAME,)):
+def collect(provider, images=(FRAME,), **kw):
     async def go():
-        return [c async for c in provider.stream(MSGS, images=images, max_tokens=50)]
+        return [c async for c in provider.stream(MSGS, images=images, max_tokens=50, **kw)]
 
     return asyncio.run(go())
 
@@ -97,6 +97,24 @@ def test_opencode_go_needs_its_key(mock, monkeypatch):
     with pytest.raises(ProviderError, match="OPENCODE_API_KEY"):
         collect(get_provider("opencode-go:deepseek-v4.1-flash-fast", Config()))
     assert seen == []
+
+
+def test_opencode_go_response_format_passthrough(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": '{"ok": true}'}}]},
+                {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2,
+                                           "opencode": {"billing_source": "go", "allowance": 0.5}}},
+            ]
+        )
+    )
+    monkeypatch.setenv("OPENCODE_API_KEY", "k")
+    p = get_provider("opencode-go:deepseek-v4.1-flash-fast", Config())
+    assert collect(p, images=(), response_format={"type": "json_object"}) == ['{"ok": true}']
+    body = json.loads(seen[0].content)
+    assert body["response_format"] == {"type": "json_object"}
+    assert p.timing.billing_source == "go" and p.timing.allowance == 0.5
 
 
 def test_opencode_go_coordinate_space(monkeypatch):

@@ -54,6 +54,19 @@ class ActionRecord:
 
 
 @dataclass(frozen=True)
+class Reflection:
+    """Latest low-thinking post-action verdict from the Reflector."""
+
+    t: float
+    goal: str = ""
+    step: int = 0
+    task_completed: bool = False
+    should_continue: bool = True
+    next_action_plan: str = ""
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class BoardSnapshot:
     version: int
     task: str = ""
@@ -61,6 +74,7 @@ class BoardSnapshot:
     observation: Observation | None = None
     intent: Intent | None = None
     actions: tuple[ActionRecord, ...] = field(default_factory=tuple)
+    reflection: Reflection | None = None
 
 
 class Blackboard:
@@ -73,6 +87,7 @@ class Blackboard:
         self._observation: Observation | None = None
         self._intent: Intent | None = None
         self._actions: list[ActionRecord] = []
+        self._reflection: Reflection | None = None
         self._max_actions = max(1, int(max_actions))
 
     @property
@@ -110,6 +125,10 @@ class Blackboard:
             del self._actions[: len(self._actions) - self._max_actions]
         return self._bump()
 
+    def publish_reflection(self, reflection: Reflection) -> int:
+        self._reflection = reflection
+        return self._bump()
+
     def snapshot(self) -> BoardSnapshot:
         return BoardSnapshot(
             version=self._version,
@@ -118,6 +137,7 @@ class Blackboard:
             observation=self._observation,
             intent=self._intent,
             actions=tuple(self._actions),
+            reflection=self._reflection,
         )
 
 
@@ -151,4 +171,12 @@ def render_context(snapshot: BoardSnapshot, *, max_actions: int = 8) -> str:
             status = "ok" if act.ok else "FAIL"
             detail = f" ({act.detail})" if act.detail else ""
             lines.append(f"  {status} {act.line}{detail}")
+    ref = snapshot.reflection
+    if ref is not None:
+        verdict = "done" if ref.task_completed else ("continue" if ref.should_continue else "stop")
+        lines.append(f"[reflector] {verdict} step={ref.step}")
+        if ref.next_action_plan:
+            lines.append(f"  next: {ref.next_action_plan}")
+        if ref.note:
+            lines.append(f"  note: {ref.note}")
     return "\n".join(lines)
