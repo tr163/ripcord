@@ -311,6 +311,10 @@
       case 'queue_clear':
         addLog(`[queue] cleared #${ev.id}`);
         break;
+      case 'continuing':
+        addLog(`[continuing] segment ${ev.segment}/${ev.max_segments} after ${ev.reason}`);
+        refreshStatus();
+        break;
       case 'result':
         addResult(ev);
         applyBusyFromEvent(false);

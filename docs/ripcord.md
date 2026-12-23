@@ -348,10 +348,18 @@ Implementation: `runtime.py` (`EventBus`, `RuntimePrinter`, `RipcordRuntime.star
 board_dict/history_events`), `api.py` (`create_app`, `event_stream`, `serve`), CLI `api` subcommand; `--no-capture` is a
 test harness switch (inject frames via `runtime.ring`).
 
-Runtime limits and robustness: `ripcord api`/`gui` default to **24 turns** per task in live mode (12 in dry-run) and
-**300 s** (overridable with `--max-turns N` / `--max-seconds S`). Freefall's `run` defaults stay 10/6 turns and 120 s.
-An empty planner reply (`the planner returned no text`, e.g. a reasoning-only / transport hiccup) is now retried once
-before the run ends, instead of ending the task mid-way.
+Runtime limits and robustness: `ripcord api`/`gui` default to **24 turns** per segment in live mode (12 in dry-run)
+and **300 s** per segment (overridable with `--max-turns N` / `--max-seconds S`). Freefall's `run` defaults stay 10/6
+turns and 120 s. A long task that ends a segment on `max_turns` or `timeout` is **auto-continued** (default
+`--max-continuations 2` → up to 3 segments) with a feedback note telling the planner to continue from the current
+screen without repeating finished steps; the final result reports the accumulated turns/commands and a `continuing`
+event/log marks each resume. Set `--max-continuations 0` to disable. An empty planner reply (`the planner returned no
+text`, e.g. a reasoning-only / transport hiccup) is retried once before the run ends.
+
+Speed notes: API/GUI runtime injects an efficiency hint into the planner context (batch independent commands, avoid
+unnecessary `inspect`, keep waits short, change approach after a failed step). `--reflector` (low-thinking JSON
+verification after each batch) improves guidance but adds ~1.5–3 s per batch, so leave it off when latency matters.
+Thinking strength defaults to `low`; `reasoning_effort = "none"` is the fastest option.
 
 ### Long tasks and concurrency safety
 
@@ -445,6 +453,9 @@ Recorded runs (2026-12-24):
   instance, shares the Go session header and uses the shared pool at OBSERVER priority (31 API/server/concurrency tests)
 - Flight Deck frontend: submitting while a task is running now queues the next task (shows `[queued] #id position N`),
   the hint line shows the queue count, and `ABORT RUN` clears current + queue
+- Long-task auto-continuation test (`tests/test_ripcord_api.py`): a task whose first segment ends `max_turns=1` is
+  automatically resumed (event `continuing segment 2/3`, feedback note added, planner sees the current screen), the
+  second segment finishes `done`, and the single final result reports accumulated `turns=2`, `commands=2`
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,

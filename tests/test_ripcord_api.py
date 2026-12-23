@@ -164,6 +164,38 @@ def test_runtime_runs_two_tasks_and_publishes_events(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_runtime_auto_continues_long_task_after_segment_budget(tmp_path, monkeypatch):
+    provider = FakeProvider(script=['click 10 10\n', 'done "finished after continue"\n'], chunk=5)
+    monkeypatch.setattr("freefall.ripcord.factory.get_provider", lambda spec, cfg: provider)
+    cfg = Config(provider="fake:demo", decider="fake", stt="fake", data_dir=str(tmp_path), max_turns=1)
+    runtime = RipcordRuntime(cfg, live=False, no_tap=True, use_capture=False, max_continuations=2)
+
+    async def go():
+        await runtime.start()
+        q = runtime.bus.subscribe()
+        runtime.ring.push(
+            Frame(b"\xff\xd8jpeg", 1280, 831, runtime.clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0))
+        )
+        assert runtime.submit_task("long task")["state"] == "working"
+        await runtime.wait_task()
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        kinds = [e["type"] for e in events]
+        assert "continuing" in kinds
+        cont = next(e for e in events if e["type"] == "continuing")
+        assert cont["segment"] == 2 and cont["max_segments"] == 3 and cont["reason"] == "max_turns"
+        results = [e for e in events if e["type"] == "result"]
+        assert len(results) == 1  # only the final combined result
+        assert results[0]["status"] == "done" and results[0]["summary"] == "finished after continue"
+        assert results[0]["turns"] == 2 and results[0]["commands"] == 2
+        assert len(provider.calls) == 2
+        assert runtime.status()["busy"] is False and runtime.status()["queue_len"] == 0
+        await runtime.close()
+
+    asyncio.run(go())
+
+
 def test_runtime_stop_cancels_active_task_and_clears_queue(tmp_path, monkeypatch):
     script = "click 10 10\n" + "x" * 120 + '\ndone "slow"\n'
     provider = FakeProvider(script=[script, 'done "never"\n'], chunk=4, delay_s=0.05)

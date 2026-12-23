@@ -1373,6 +1373,7 @@ def cmd_api(args) -> int:
             live=bool(getattr(args, "live", False)),
             no_tap=bool(getattr(args, "no_tap", False)),
             use_capture=not bool(getattr(args, "no_capture", False)),
+            max_continuations=int(getattr(args, "max_continuations", 2)),
         )
         await runtime.start()
         print(
@@ -1806,8 +1807,14 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--reflector", action="store_true", help="Ripcord: low-thinking JSON reflector after batches")
     a.add_argument("--history", action="store_true", help="Ripcord: persist history.jsonl + frames/")
     a.add_argument("--runs-dir")
-    a.add_argument("--max-turns", type=int, help="turn budget per task (runtime default: 24 live / 12 dry-run)")
-    a.add_argument("--max-seconds", type=float, help="wall-clock budget per task (runtime default: 300 s)")
+    a.add_argument("--max-turns", type=int, help="turn budget per segment (runtime default: 24 live / 12 dry-run)")
+    a.add_argument("--max-seconds", type=float, help="wall-clock budget per segment (runtime default: 300 s)")
+    a.add_argument(
+        "--max-continuations",
+        type=int,
+        default=2,
+        help="auto-continue a task after a segment ends on max_turns/timeout (default: 2, 0 disables)",
+    )
     a.add_argument("--no-tap", action="store_true", help="disable the Esc/user-input hook")
     a.add_argument(
         "--no-confirm",

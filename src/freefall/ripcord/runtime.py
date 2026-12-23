@@ -71,11 +71,20 @@ class RuntimePrinter:
 class RipcordRuntime:
     """Persistent runtime: start once, submit tasks, stop/close."""
 
-    def __init__(self, cfg, *, live: bool = False, no_tap: bool = True, use_capture: bool = True) -> None:
+    def __init__(
+        self,
+        cfg,
+        *,
+        live: bool = False,
+        no_tap: bool = True,
+        use_capture: bool = True,
+        max_continuations: int = 2,
+    ) -> None:
         self.cfg = cfg
         self.live = bool(live)
         self.no_tap = bool(no_tap)
         self.use_capture = bool(use_capture)
+        self.max_continuations = max(0, int(max_continuations))
         self.bus = EventBus()
         self.started = False
         self.busy = False
@@ -235,6 +244,11 @@ class RipcordRuntime:
                 dry_run=not self.live,
             ),
         )
+        self.brain.hints.append(
+            "Ripcord efficiency: finish in fewer turns. Combine independent commands in one reply; "
+            "avoid inspect unless the target is unreadable; keep waits <= 800 ms unless the app is clearly loading; "
+            "if a step fails, try a different approach instead of repeating the same keys or clicks."
+        )
         self._observer_stop = asyncio.Event()
         if board is not None and use_observer:
             pool = getattr(provider, "ripcord_pool", None)
@@ -290,6 +304,7 @@ class RipcordRuntime:
             "active_task_id": self._active_task_id,
             "queue": [{"id": str(item["id"]), "text": item["text"]} for item in self._queue],
             "queue_len": len(self._queue),
+            "max_continuations": self.max_continuations,
             "uptime_s": round(time.time() - self._started_at, 2) if self._started_at else 0.0,
             "events_subscribers": self.bus.subscribers,
             "log_tail": self.printer.lines[-20:] if self.printer is not None else [],
@@ -363,12 +378,51 @@ class RipcordRuntime:
 
         result = None
         cancelled = False
-        try:
-            result = await self.brain.run(text)
-        except asyncio.CancelledError:
-            cancelled = True
-        except Exception as exc:  # noqa: BLE001
-            result = RunResult("error", error=str(exc)[:300])
+        segment = 1
+        total_turns = 0
+        total_commands = 0
+        max_segments = self.max_continuations + 1
+        while True:
+            if segment > 1:
+                self.brain.feedback.append(
+                    "This is a continuation after the previous run hit its turn/time budget. Continue the same "
+                    "task from the current screen; do not repeat steps that already succeeded."
+                )
+            try:
+                result = await self.brain.run(text)
+            except asyncio.CancelledError:
+                cancelled = True
+                break
+            except Exception as exc:  # noqa: BLE001
+                result = RunResult("error", error=str(exc)[:300])
+                break
+            total_turns += result.turns
+            total_commands += result.commands
+            if (
+                result.status in ("max_turns", "timeout")
+                and segment < max_segments
+                and not self._closing
+                and not cancelled
+            ):
+                segment += 1
+                if self.printer is not None:
+                    self.printer.raw(
+                        f"continuing task after {result.status} — segment {segment}/{max_segments}"
+                    )
+                self.bus.publish(
+                    {
+                        "type": "continuing",
+                        "task_id": str(task_id),
+                        "segment": segment,
+                        "max_segments": max_segments,
+                        "reason": result.status,
+                    }
+                )
+                continue
+            break
+        if result is not None and not cancelled:
+            result.turns = total_turns
+            result.commands = total_commands
         if result is not None and result.status == "done":
             try:
                 record = self.tasks.get(task_id)
