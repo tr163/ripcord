@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from ..providers.base import Frame, Message
 from .board import ActionRecord, Blackboard, Observation, Reflection, render_context
-from .history import HistoryStore
+from .history import HistoryStore, format_events
 
 _RECALL = re.compile(r"^\s*recall_history\s*(.*?)\s*$", re.I)
 _HISTORY_KINDS = {"task", "frame", "frame_mark", "observation", "intent", "action", "reflection"}
@@ -110,6 +110,7 @@ class PostActionReflector:
         *,
         history: HistoryStore | None = None,
         max_recall_rounds: int = 2,
+        max_recall_frames: int = 2,
         max_tokens: int = 300,
         clock=time.monotonic,
     ):
@@ -117,6 +118,7 @@ class PostActionReflector:
         self.board = board
         self.history = history if history is not None else (board.history if board is not None else None)
         self.max_recall_rounds = max(0, int(max_recall_rounds))
+        self.max_recall_frames = max(0, int(max_recall_frames))
         self.max_tokens = max_tokens
         self._clock = clock
 
@@ -176,7 +178,8 @@ class PostActionReflector:
         frame: Frame | None = None,
     ) -> ReflectionDecision:
         prompt = self._prompt(goal=goal, step=step, actions=actions, observation=observation)
-        images = [frame] if frame is not None else []
+        current_images = [frame] if frame is not None else []
+        images = list(current_images)
         raw, now = await self._ask(prompt, images)
         rounds = 0
         while self.history is not None and rounds < self.max_recall_rounds:
@@ -187,9 +190,21 @@ class PostActionReflector:
             query = parse_recall_directive(parsed.next_action_plan)
             if query is None:
                 break
-            recalled = self.history.recall_text(**query)[-4000:] or "(no matching history events)"
+            events, recalled_frames = self.history.recall_with_frames(
+                max_frames=self.max_recall_frames, **query
+            )
+            recalled = format_events(events)[-4000:] or "(no matching history events)"
+            if recalled_frames:
+                images = [*recalled_frames, *current_images]
+                frame_note = (
+                    f"\n{len(recalled_frames)} recalled historical screenshot(s) are attached as the first image(s)"
+                    + ("; the last image is the current screen." if current_images else ".")
+                )
+            else:
+                images = list(current_images)
+                frame_note = ""
             prompt = (
-                f"{prompt}\n\n[RECALLED HISTORY for {parsed.next_action_plan!r}]\n{recalled}\n"
+                f"{prompt}\n\n[RECALLED HISTORY for {parsed.next_action_plan!r}]\n{recalled}{frame_note}\n"
                 "Use the recalled history above, then either request another `recall_history ...` or return "
                 "the strict JSON verdict now."
             )

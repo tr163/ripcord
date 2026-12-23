@@ -91,23 +91,31 @@ class SeqReflectProvider:
 
 
 def test_reflector_recall_history_round_trip(tmp_path):
-    store = HistoryStore(tmp_path, clock=lambda: 10.0)
-    board = Blackboard(history=store)
+    history = HistoryStore(tmp_path, clock=lambda: 10.0)
+    board = Blackboard(history=history)
     board.record_action(ActionRecord(t=1.0, line="click 10 10", ok=True, detail="queued"))
+    history.save_frame(Frame(b"hist-jpg", 64, 32, 0.5, seq=3))
     provider = SeqReflectProvider(
         [
             '{"task_completed":false,"should_continue":true,"next_action_plan":"recall_history action"}',
             '{"task_completed":true,"should_continue":false,"next_action_plan":"","note":"seen in history"}',
         ]
     )
-    decision = asyncio.run(PostActionReflector(provider, board, clock=lambda: 20.0).evaluate(goal="g", step=2))
+    current = Frame(b"cur-jpg", 100, 50, 9.0)
+    decision = asyncio.run(
+        PostActionReflector(provider, board, clock=lambda: 20.0).evaluate(goal="g", step=2, frame=current)
+    )
     assert decision.task_completed is True and decision.note == "seen in history"
     assert len(provider.calls) == 2
     first_prompt = provider.calls[0][0][1].content
     assert "History archive is available" in first_prompt
+    assert provider.calls[0][1] == [current]
     second_prompt = provider.calls[1][0][1].content
     assert "[RECALLED HISTORY for 'recall_history action']" in second_prompt
     assert "click 10 10 -> ok (queued)" in second_prompt
+    assert "recalled historical screenshot(s) are attached as the first image(s)" in second_prompt
+    images = provider.calls[1][1]
+    assert len(images) == 2 and images[0].jpeg == b"hist-jpg" and images[1].jpeg == b"cur-jpg"
     assert provider.calls[1][2] is None  # fake has no supports_response_format flag, so no response_format
 
 

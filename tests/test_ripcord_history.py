@@ -40,6 +40,16 @@ def test_history_store_roundtrip_recall_and_frames(tmp_path):
     assert "action: click 10 10 -> ok" in text
     assert "frame: seq=7 100x50 saved=" in text
 
+    # frame images travel with recall queries (matched frame, or nearest before the matched event)
+    events, frames = again.recall_with_frames(kinds=["frame"], max_frames=1)
+    assert [e.kind for e in events] == ["frame"] and len(frames) == 1
+    assert frames[0].jpeg == b"jpeg-bytes" and frames[0].width == 100 and frames[0].seq == 7
+    assert frames[0].meta["history"] is True and frames[0].meta["path"].endswith("frame-000001.jpg")
+    events2, frames2 = again.recall_with_frames(kinds=["action"], max_frames=2)
+    assert [e.kind for e in events2] == ["action"] and len(frames2) == 1
+    assert frames2[0].jpeg == b"jpeg-bytes"
+    assert again.recall_with_frames(max_frames=0)[1] == []
+
 
 def test_blackboard_with_history_logs_every_update(tmp_path):
     store = HistoryStore(tmp_path, clock=lambda: 50.0)

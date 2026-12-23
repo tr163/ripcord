@@ -204,6 +204,60 @@ def test_make_provider_returns_pooled_primary_without_hedge(monkeypatch):
     assert result.priority == PRIORITY_USER
 
 
+def test_pool_priority_between_user_observer_and_hedge_under_one_slot():
+    async def go():
+        pool = RequestPool(max_inflight=1)
+        order = []
+        gates = {name: asyncio.Event() for name in ("hedge", "observer", "user")}
+
+        async def worker(name, priority):
+            async with pool.slot(priority):
+                order.append(name)
+                await gates[name].wait()
+
+        hedge = asyncio.create_task(worker("hedge", 2))
+        await asyncio.sleep(0)
+        assert order == ["hedge"] and pool.inflight == 1
+        observer = asyncio.create_task(worker("observer", 1))
+        user = asyncio.create_task(worker("user", 0))
+        await asyncio.sleep(0)
+        assert pool.waiting == 2
+        gates["hedge"].set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert order == ["hedge", "user"]  # user (0) jumps ahead of observer (1)
+        gates["user"].set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert order == ["hedge", "user", "observer"]
+        gates["observer"].set()
+        await asyncio.gather(hedge, observer, user)
+        assert pool.inflight == 0 and pool.waiting == 0
+
+    asyncio.run(go())
+
+
+def test_pool_cancelled_hedge_waiter_frees_place_for_observer():
+    async def go():
+        pool = RequestPool(max_inflight=1)
+        await pool.acquire(0)  # user turn running
+        hedge_fut = asyncio.create_task(pool.acquire(2))
+        await asyncio.sleep(0)
+        observer_fut = asyncio.create_task(pool.acquire(1))
+        await asyncio.sleep(0)
+        assert pool.waiting == 2
+        hedge_fut.cancel()  # lost hedge cancelled before it ever started
+        await asyncio.sleep(0)
+        assert pool.waiting == 1
+        pool.release()
+        await asyncio.wait_for(observer_fut, 1.0)  # observer gets the freed slot
+        assert pool.inflight == 1
+        pool.release()
+        assert pool.inflight == 0
+
+    asyncio.run(go())
+
+
 def test_pooled_provider_holds_slot_and_releases_on_aclose():
     async def go():
         pool = RequestPool(max_inflight=1)

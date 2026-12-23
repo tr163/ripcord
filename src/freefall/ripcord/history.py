@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+from ..types import Frame
+
 
 @dataclass(frozen=True)
 class HistoryEvent:
@@ -125,10 +127,43 @@ class HistoryStore:
 
     def recall_text(self, **query) -> str:
         """Compact human/model-readable text for matching events."""
-        lines = []
-        for ev in self.recall(**query):
-            lines.append(f"[{ev.wall_time}] {ev.kind}: {_summarize(ev)}")
-        return "\n".join(lines)
+        return format_events(self.recall(**query))
+
+    def recall_with_frames(self, *, max_frames: int = 2, **query) -> tuple[list[HistoryEvent], list[Frame]]:
+        """Recall events plus up to `max_frames` archived screenshots near them.
+
+        Frame events matching the query are preferred; otherwise the latest
+        archived frames at or before the most recent matched event are used.
+        """
+        events = self.recall(**query)
+        frame_events = [e for e in events if e.kind == "frame"]
+        if not frame_events:
+            anchor = events[-1].ts if events else None
+            frame_events = [e for e in self._events if e.kind == "frame" and (anchor is None or e.ts <= anchor)]
+            if not frame_events:
+                frame_events = [e for e in self._events if e.kind == "frame"]
+        frames: list[Frame] = []
+        for ev in frame_events[-max(0, int(max_frames)) :] if max_frames > 0 else []:
+            path = Path(str(ev.data.get("path", "")))
+            try:
+                jpeg = path.read_bytes()
+            except OSError:
+                continue
+            frames.append(
+                Frame(
+                    jpeg,
+                    int(ev.data.get("width", 0)),
+                    int(ev.data.get("height", 0)),
+                    float(ev.t),
+                    seq=int(ev.data.get("seq", 0)),
+                    meta={"history": True, "path": str(path), "ts": ev.ts},
+                )
+            )
+        return events, frames
+
+
+def format_events(events: Iterable[HistoryEvent]) -> str:
+    return "\n".join(f"[{ev.wall_time}] {ev.kind}: {_summarize(ev)}" for ev in events)
 
 
 def _summarize(ev: HistoryEvent) -> str:
