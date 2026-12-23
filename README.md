@@ -1,3 +1,7 @@
+> **Ripcord** is a fork of [Freefall](https://github.com/walidboulanouar/freefall) (MIT) for continuous-workflow desktop-agent experiments:
+> OpenCode Go / DeepSeek V4.1 Flash provider, shared blackboard with Listener/Observer, hedged concurrent planner streams, and a local
+> sherpa-onnx streaming STT adapter. See **[docs/ripcord.md](docs/ripcord.md)** for what changed and how to use it.
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-logo-dark.png">
