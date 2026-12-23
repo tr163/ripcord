@@ -1353,6 +1353,18 @@ def cmd_api(args) -> int:
     from .ripcord.runtime import RipcordRuntime
 
     cfg = _config_from_args(args)
+    if getattr(args, "no_confirm", False):
+        cfg.confirmations = False
+    if getattr(args, "live", False):
+        if split_spec(cfg.provider)[0] == "fake":
+            print(
+                f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
+                "so it runs in dry-run only. Pick a real model for --live."
+            )
+            return 2
+        if sys.platform == "win32" and getattr(args, "no_tap", False):
+            print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
+            return 2
 
     async def go() -> None:
         runtime = RipcordRuntime(
@@ -1794,6 +1806,11 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--history", action="store_true", help="Ripcord: persist history.jsonl + frames/")
     a.add_argument("--runs-dir")
     a.add_argument("--no-tap", action="store_true", help="disable the Esc/user-input hook")
+    a.add_argument(
+        "--no-confirm",
+        action="store_true",
+        help="never ask before sending/deleting/paying/credentials (needed for unattended live GUI runs)",
+    )
     a.add_argument("--no-capture", action="store_true", help="skip screen capture (test harness)")
     a.add_argument("--open-ui", action="store_true", help="open the Flight Deck GUI in an Edge app window")
     mode = a.add_mutually_exclusive_group()

@@ -255,17 +255,20 @@ class RipcordRuntime:
         if not self.no_tap:
             try:
                 from ..act.interrupt import UserInputMonitor
-                from ..cli import watch_user_input
 
                 loop = asyncio.get_running_loop()
-                on_user = watch_user_input(self.brain, self.executor, loop)
+                # API/GUI sessions keep the Esc-x2 kill switch but do not pause on
+                # every keyboard/mouse event: typing a task in the GUI should start
+                # immediately. (CLI `run --live` keeps the user-takeover pause.)
                 self.monitor = UserInputMonitor(
                     killswitch,
-                    on_user_input=on_user if self.live else None,
+                    on_user_input=None,
                     on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
                 ).start()
                 self.brain.user_idle = self.monitor.idle_for
             except Exception as exc:  # noqa: BLE001
+                if self.live:
+                    raise RuntimeError(f"live mode needs the input monitor (Esc x2): {exc}") from exc
                 out(f"warning: input monitor unavailable: {exc}")
         self.started = True
         self._started_at = time.time()

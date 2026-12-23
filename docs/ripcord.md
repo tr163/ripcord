@@ -278,6 +278,21 @@ ripcord> /quit
 the default browser). Everything is served locally from `src/freefall/ripcord/web/` — no CDN, no extra Python
 dependencies.
 
+**Real computer control** (injects real mouse/keyboard):
+
+```powershell
+.\.venv\Scripts\ripcord.exe gui --provider opencode-go:deepseek-v4.1-flash-fast `
+  --history --live --no-confirm
+```
+
+- `--live` turns on the Windows input backend (dry-run is the default)
+- `--no-confirm`: the API/GUI has no terminal confirmation prompt, so risky lines (e.g. `press return` with
+  unknown focus) would otherwise be silently DENIED; pass `--no-confirm` to let live GUI runs act without asking.
+  Esc twice still triggers the kill switch; `ABORT RUN` cancels the current task
+- API/GUI live sessions do **not** pause on every user keyboard/mouse event (typing in the composer and pressing
+  Enter starts the task immediately); CLI `ripcord run --live` keeps the user-takeover pause, and `--live` is
+  refused for scripted `fake:` providers and (on Windows) with `--no-tap`
+
 **Design** — "Flight Deck" instrument-panel aesthetic: graphite/navy grid background + grain, safety-orange accents,
 condensed display type (Bahnschrift) + Cascadia mono telemetry, clipped panel corners, HUD indices (01/02/03),
 staggered load reveal, pulsing status dots, live-line animations, reduced-motion support.
@@ -389,6 +404,12 @@ Recorded runs (2026-12-24):
   --history --port 8793`): window titled "Ripcord · Flight Deck", screenshot confirmed the layout, then a task posted
   while the window was open streamed into the transcript (TASK card → `cmd` lines → DONE card), TELEMETRY showed task,
   frame `1280×720 #144`, board `v14` and 6 recent actions, and ARCHIVE refreshed with the new ACTION/TASK/FRAME rows
+- Live GUI verified with the real model (`ripcord.exe gui --provider opencode-go:deepseek-v4.1-flash-fast --history
+  --live --no-confirm --port 8791`): submitted "打开记事本并输入 hello from Ripcord" via `POST /api/task`; first
+  injected commands (`press win`, `type "notepad"`, `press return`) appeared in `/api/board` and executed on the
+  desktop within ~2 s, Notepad windows were opened and text was typed. The model then looped on Win-search/trying to
+  focus Notepad, so the 10-turn run was still busy at ~40 s and was stopped with `POST /api/stop` (`busy=false`).
+  Takeaway: command injection latency is ~1–2 s; task completion quality depends on the model's screen reading
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,

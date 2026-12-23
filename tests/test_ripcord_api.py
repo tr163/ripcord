@@ -4,6 +4,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
+from freefall.cli import build_parser
 from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.ripcord.api import create_app, event_stream
@@ -155,6 +156,11 @@ def test_runtime_runs_two_tasks_and_publishes_events(tmp_path, monkeypatch):
         assert runtime.started is False
 
     asyncio.run(go())
+
+
+def test_api_parser_live_and_no_confirm_flags():
+    args = build_parser().parse_args(["api", "--live", "--no-confirm", "--history"])
+    assert args.live is True and args.no_confirm is True and args.history is True
 
 
 def test_runtime_rejects_task_before_start():
