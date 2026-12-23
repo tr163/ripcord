@@ -7,7 +7,13 @@ from freefall.config import load_config
 from freefall.providers.base import ProviderError
 from freefall.ripcord import factory
 from freefall.ripcord.hedge import HedgedProvider
-from freefall.ripcord.pool import BudgetExceeded, RequestPool
+from freefall.ripcord.pool import (
+    PRIORITY_OBSERVER,
+    PRIORITY_USER,
+    BudgetExceeded,
+    PooledProvider,
+    RequestPool,
+)
 
 
 # ------------------------------------------------------------------- RequestPool
@@ -188,11 +194,38 @@ def test_hedge_rejects_mismatched_coordinate_spaces():
 # ------------------------------------------------------------------- factory/config
 
 
-def test_make_provider_returns_plain_without_hedge(monkeypatch):
+def test_make_provider_returns_pooled_primary_without_hedge(monkeypatch):
     primary = FakeProvider(name="primary")
     monkeypatch.setattr(factory, "get_provider", lambda spec, cfg: primary)
-    cfg = type("Cfg", (), {"provider": "p:1", "hedge": []})()
-    assert factory.make_provider(cfg) is primary
+    cfg = type("Cfg", (), {"provider": "p:1", "hedge": [], "max_inflight": 3})()
+    result = factory.make_provider(cfg)
+    assert isinstance(result, PooledProvider) and result.provider is primary
+    assert result.pool is result.ripcord_pool and result.pool.max_inflight == 3
+    assert result.priority == PRIORITY_USER
+
+
+def test_pooled_provider_holds_slot_and_releases_on_aclose():
+    async def go():
+        pool = RequestPool(max_inflight=1)
+        p1 = FakeProvider(["click 1 1\n", "click 2 2\n"], delay=0.02, name="p1")
+        p2 = FakeProvider(["click 3 3\n"], name="p2")
+        w1 = PooledProvider(p1, pool, PRIORITY_USER)
+        w2 = PooledProvider(p2, pool, PRIORITY_OBSERVER)
+        gen = w1.stream([])
+        assert await gen.__anext__() == "click 1 1\n"
+        assert pool.inflight == 1
+
+        async def consume():
+            return [c async for c in w2.stream([])]
+
+        task = asyncio.create_task(consume())
+        await asyncio.sleep(0.02)
+        assert not task.done() and pool.waiting == 1
+        await gen.aclose()  # consumer stopped early: slot must be released
+        assert await asyncio.wait_for(task, 1.0) == ["click 3 3\n"]
+        assert pool.inflight == 0 and pool.waiting == 0
+
+    asyncio.run(go())
 
 
 def test_make_provider_wraps_with_hedge_and_dedupes(monkeypatch):

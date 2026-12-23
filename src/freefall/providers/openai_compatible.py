@@ -67,6 +67,7 @@ class OpenAICompatibleProvider:
         self._key = api_key
         self.base_url = base_url
         self.timing = StreamTiming()
+        self.last_usage: dict | None = None
         self.coordinate_space = model_space(model)
 
     def headers(self) -> dict[str, str]:
@@ -115,9 +116,13 @@ class OpenAICompatibleProvider:
                     self.timing.truncated = True
             usage = ev.get("usage")
             if usage:
-                self.timing.input_tokens = usage.get("prompt_tokens")
-                self.timing.output_tokens = usage.get("completion_tokens")
+                self._record_usage(usage)
         self.timing.mark_done()
+
+    def _record_usage(self, usage: dict) -> None:
+        self.last_usage = usage
+        self.timing.input_tokens = usage.get("prompt_tokens")
+        self.timing.output_tokens = usage.get("completion_tokens")
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

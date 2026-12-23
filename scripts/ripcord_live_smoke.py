@@ -28,9 +28,10 @@ from freefall.config import Config
 from freefall.providers import get_provider
 from freefall.providers.base import Frame, Message
 from freefall.ripcord.board import ActionRecord, Blackboard, FrameMark
-from freefall.ripcord.hedge import HedgedProvider
+from freefall.ripcord.factory import make_provider
 from freefall.ripcord.listener import QUEUE, RESTART, START, Listener
 from freefall.ripcord.observer import WorldObserver
+from freefall.ripcord.pool import PRIORITY_OBSERVER, PooledProvider
 
 W, H = 1280, 720
 
@@ -74,26 +75,31 @@ async def run_live(args) -> int:
         print("OPENCODE_API_KEY is not set; nothing was called", file=sys.stderr)
         return 2
     cfg = Config()
+    cfg.provider = f"opencode-go:{args.model}"
+    cfg.hedge = [f"opencode-go:{args.hedge_model}"]
+    provider = make_provider(cfg)  # pooled primary + pooled hedge extras
     frame = jpeg_frame(synthetic_screen())
     print(f"screen: {W}x{H} synthetic UI, {len(frame.jpeg) // 1024} KB JPEG")
 
-    # ---- 1. read-only Observer -------------------------------------------------
-    observer_provider = get_provider(f"opencode-go:{args.model}", cfg)
+    # ---- 1. read-only Observer (shares the request pool at OBSERVER priority)
+    observer_provider = PooledProvider(provider.providers[0].provider, provider.ripcord_pool, PRIORITY_OBSERVER)
     board = Blackboard()
     board.set_task("click Save changes")
     t0 = time.perf_counter()
     obs = await WorldObserver(observer_provider, board).observe(frame, seq=1, t=0.0)
     obs_ms = (time.perf_counter() - t0) * 1000
+    obs_timing = getattr(observer_provider, "timing", None)
     print(f"\n[observer] {obs_ms:.0f} ms | app={obs.app!r} summary={obs.summary!r}")
+    print(f"[observer] tokens in/out={obs_timing.input_tokens}/{obs_timing.output_tokens} "
+          f"allowance={obs_timing.allowance} source={obs_timing.billing_source}")
     print(f"[observer] elements={json.dumps(list(obs.elements), ensure_ascii=False)[:600]}")
     print(f"[observer] changes={list(obs.changes)}")
     assert obs.summary, "observer returned an empty summary"
     assert board.snapshot().observation == obs, "observer did not write the blackboard"
+    assert obs_timing.input_tokens and obs_timing.input_tokens > 0, "Go usage was not recorded"
+    assert obs_timing.allowance is not None and obs_timing.billing_source == "go", "Go allowance missing"
 
     # ---- 2. hedged Planner ----------------------------------------------------
-    primary = get_provider(f"opencode-go:{args.model}", cfg)
-    secondary = get_provider(f"opencode-go:{args.hedge_model}", cfg)
-    hedged = HedgedProvider([primary, secondary])
     board.publish_frame(FrameMark(seq=1, t=0.0, width=W, height=H, jpeg_size=len(frame.jpeg)))
     messages = [
         Message(
@@ -115,7 +121,7 @@ async def run_live(args) -> int:
     first_cmd_ms = None
     commands: list[Command] = []
     raw = ""
-    async for chunk in hedged.stream(messages, images=[frame], max_tokens=120):
+    async for chunk in provider.stream(messages, images=[frame], max_tokens=120):
         if ttft is None:
             ttft = time.perf_counter() - t0
         raw += str(chunk)
@@ -130,9 +136,10 @@ async def run_live(args) -> int:
                 first_cmd_ms = (time.perf_counter() - t0) * 1000
             commands.append(parsed)
     total_ms = (time.perf_counter() - t0) * 1000
-    winner = getattr(hedged._winner, "name", None)
+    winner = getattr(getattr(provider, "_winner", None), "name", None)
     print(f"\n[hedge] winner={winner} ttft={ttft * 1000 if ttft is not None else -1:.0f} ms "
-          f"first_cmd={first_cmd_ms if first_cmd_ms is not None else -1:.0f} ms total={total_ms:.0f} ms")
+          f"first_cmd={first_cmd_ms if first_cmd_ms is not None else -1:.0f} ms total={total_ms:.0f} ms "
+          f"inflight_now={provider.ripcord_pool.inflight}")
     print(f"[hedge] raw={raw.strip()[:400]!r}")
     for cmd in commands:
         print(f"[hedge] parsed: {cmd.raw}")

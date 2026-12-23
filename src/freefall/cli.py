@@ -1090,8 +1090,15 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"task: {task_text}")
         if board is not None:
             from .ripcord.observer import observe_frames
+            from .ripcord.pool import PRIORITY_OBSERVER, PooledProvider
 
-            observer_provider = getattr(provider, "providers", [provider])[0]
+            primary = getattr(provider, "providers", [provider])[0]
+            observer_base = getattr(primary, "provider", primary)
+            pool = getattr(provider, "ripcord_pool", None)
+            if pool is not None:
+                observer_provider = PooledProvider(observer_base, pool, PRIORITY_OBSERVER)
+            else:
+                observer_provider = observer_base
             observer_task = asyncio.create_task(
                 observe_frames(
                     board,
@@ -1255,6 +1262,27 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
         raise
+
+
+def cmd_ripcord_usage(args) -> int:
+    from .providers._http import aclose_all
+    from .ripcord.usage import fetch_usage, format_usage
+
+    cfg = _config_from_args(args)
+
+    async def go():
+        try:
+            return await fetch_usage(cfg)
+        finally:
+            await aclose_all()
+
+    try:
+        usage = asyncio.run(go())
+    except Exception as exc:  # noqa: BLE001 - short CLI error, no traceback for a missing key/network blip
+        print(f"usage unavailable: {exc}")
+        return 1
+    print(format_usage(usage))
+    return 0
 
 
 def cmd_run(args) -> int:
@@ -1547,6 +1575,10 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--stt", help="check this speech-to-text spec instead of the configured one (e.g. whisper-local)")
     d.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     d.set_defaults(func=cmd_doctor)
+
+    u = sub.add_parser("ripcord-usage", help="Ripcord: show OpenCode Go rolling/weekly/monthly usage limits")
+    common(u)
+    u.set_defaults(func=cmd_ripcord_usage)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")

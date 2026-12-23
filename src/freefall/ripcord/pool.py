@@ -6,6 +6,11 @@ import asyncio
 import heapq
 import time
 from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Sequence
+
+PRIORITY_USER = 0
+PRIORITY_OBSERVER = 1
+PRIORITY_HEDGE = 2
 
 
 class BudgetExceeded(RuntimeError):
@@ -85,3 +90,31 @@ class RequestPool:
             yield
         finally:
             self.release()
+
+
+class PooledProvider:
+    """Provider wrapper that holds one request-pool slot for each stream call."""
+
+    def __init__(self, provider, pool: RequestPool, priority: int = PRIORITY_USER) -> None:
+        self.provider = provider
+        self.pool = pool
+        self.priority = int(priority)
+        self.name = getattr(provider, "name", type(provider).__name__)
+        self.supports_images = getattr(provider, "supports_images", False)
+        self.coordinate_space = getattr(provider, "coordinate_space", None)
+
+    @property
+    def timing(self):
+        return getattr(self.provider, "timing", None)
+
+    async def stream(
+        self,
+        messages,
+        *,
+        images: Sequence[Any] = (),
+        tools: Sequence[Any] = (),
+        max_tokens: int = 800,
+    ) -> AsyncIterator[Any]:
+        async with self.pool.slot(self.priority):
+            async for chunk in self.provider.stream(messages, images=images, tools=tools, max_tokens=max_tokens):
+                yield chunk

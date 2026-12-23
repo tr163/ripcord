@@ -15,6 +15,8 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **WorldObserver** — read-only screen → strict JSON Observation worker | `src/freefall/ripcord/observer.py` |
 | **HedgedProvider** — race N provider streams, first usable line wins, losers cancelled | `src/freefall/ripcord/hedge.py` |
 | **RequestPool** — priority + in-flight limit + per-minute budget guard | `src/freefall/ripcord/pool.py` |
+| **PooledProvider** — every planner/observer/hedge stream holds a RequestPool slot (`max_inflight` now enforced) | `src/freefall/ripcord/pool.py`, `factory.py` |
+| **Go usage/allowance** parsing on every response + `freefall ripcord-usage` command | `src/freefall/providers/base.py`, `opencode_go.py`, `src/freefall/ripcord/usage.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) | `src/freefall/ripcord/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -33,6 +35,10 @@ freefall run --provider opencode-go:deepseek-v4.1-flash-fast --dry-run --text "o
   config to trade a little latency for thinking
 - Sends `User-Agent: ripcord/0.1` and a stable `x-opencode-session` header (override with `RIPCORD_SESSION_ID`)
 - Go subscription usage limits apply; `hedge` multiplies token use per turn
+- Each OpenCode Go response carries `usage.opencode` (`billing_source`, `allowance`, token breakdown); Ripcord records
+  `allowance` and `billing_source` on the provider's `StreamTiming`
+- Check the live limits with `freefall ripcord-usage` (calls `https://opencode.ai/inference/go/v1/usage`):
+  `rolling` (5-hour), `weekly`, `monthly` with status / percent / reset time
 
 ## Hedged concurrent planner streams
 
@@ -58,6 +64,11 @@ max_inflight = 4
 lock means a second plan can never start executing after the first one won. By default the winner is decided only when a
 complete line is a **valid Freefall command** (`parse_line` returns a `Command`); commentary/prose lines are not enough
 to win.
+
+`make_provider(cfg)` builds one shared `RequestPool(max_inflight=cfg.max_inflight)` and wraps every provider in a
+`PooledProvider`: the primary planner/observer runs at `PRIORITY_USER` (0), hedge extras at `PRIORITY_HEDGE` (2), and
+the background Observer at `PRIORITY_OBSERVER` (1). A stream holds its slot for its whole lifetime and releases it on
+completion, error or early `aclose()` (e.g. a cancelled hedge loser).
 
 ## Concurrent Observer and the shared board in `freefall run`
 
@@ -124,17 +135,26 @@ export OPENCODE_API_KEY="oc_sk_..."
 .venv/Scripts/python.exe scripts/ripcord_live_smoke.py
 ```
 
-Recorded run (2026-12-23): Observer described the screen and produced 6 elements in ~2.1 s; the hedged planner
-(`deepseek-v4.1-flash-fast` raced with `deepseek-v4.1-flash`) picked the fast winner, first valid command line at
-~1.2 s: `click 902 897` (0-1000 grid on the “Save changes” button) + `done "Clicked the 'Save changes' button."`;
-Listener start/restart/queue transitions passed. Figures are single-run smoke measurements, not a benchmark.
+Recorded runs (2026-12-24):
+- Observer: described the screen and produced 6 elements in ~2.0 s; Go usage recorded as 723 input / 209 output
+  tokens, `billing_source=go`, `allowance=0.00083862`
+- Hedged planner (`deepseek-v4.1-flash-fast` raced with `deepseek-v4.1-flash` through the shared RequestPool):
+  fast winner, first valid command line at ~1.2 s: `click 901 897` (0-1000 grid on the "Save changes" button) +
+  `done "Clicked the 'Save changes' button."`; pool `inflight` returned to 0 after the turn
+- Listener start/restart/queue transitions passed
+- `freefall run --provider fake:demo --dry-run --no-tap --max-turns 1` ran end-to-end on Windows (mss capture +
+  Freefall brain) and finished `done` in 1 turn / 5 commands
+- `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
+
+Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
 - Wire the `Listener` + `sherpa-onnx` events into the live microphone/voice pipeline
 - Expose the server (`freefall serve`) session to the blackboard and Observer
-- Go allowance/budget display in CLI and `RequestPool` enforcement across all model calls
-- Validate the Freefall Windows preview client on this machine
+- Priority/cancellation tests for observer-vs-hedge contention under `max_inflight=1`
+- Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and
+  UIA element tables still to verify)
 
 ## Lineage
 

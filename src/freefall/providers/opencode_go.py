@@ -38,6 +38,15 @@ class OpenCodeGoProvider(OpenAICompatibleProvider):
         h["x-opencode-session"] = self.session_id
         return h
 
+    def _record_usage(self, usage: dict) -> None:
+        super()._record_usage(usage)
+        meta = usage.get("opencode") or {}
+        if isinstance(meta, dict):
+            allowance = meta.get("allowance")
+            self.timing.allowance = float(allowance) if isinstance(allowance, (int, float)) else None
+            source = meta.get("billing_source")
+            self.timing.billing_source = str(source) if source is not None else None
+
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = super().payload(messages, images, max_tokens)
         p.pop("thinking", None)
