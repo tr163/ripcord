@@ -44,11 +44,22 @@ class ExecResult:
 
 
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self,
+        backend,
+        clock: SessionClock,
+        killswitch: KillSwitch | None = None,
+        live: bool = False,
+        local_open: bool = False,
+        open_cooldown_s: float = 8.0,
+    ):
         self.backend = backend
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        self.local_open = local_open
+        self.open_cooldown_s = open_cooldown_s
+        self._opened_cache: dict[str, float] = {}
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
@@ -61,6 +72,34 @@ class Executor:
         if cmd.verb in ELEMENT_VERBS:
             # Only a client that sent the element table can act on its ids.
             res.error = "element commands need a client with an element table"
+            return res
+        if cmd.verb == "open" and self.local_open:
+            target = str(cmd.args.get("text", "")).strip()
+            if not self.live:
+                res.opened_app, res.opened_kind = target, "app"
+                res.posted_t = self.clock.now()
+                return res
+            key = target.lower()
+            now = self.clock.now()
+            last = self._opened_cache.get(key)
+            if last is not None and now - last < self.open_cooldown_s:
+                # Same app already launched a moment ago (often still loading on
+                # screen): do not spawn duplicate windows; tell the planner it
+                # was accepted.
+                res.opened_app, res.opened_kind = target, "app"
+                res.posted_t = now
+                res.injected = True
+                return res
+            from ..ripcord.open_app import open_target
+
+            ok, kind, detail = open_target(target)
+            if not ok:
+                res.error = detail
+                return res
+            self._opened_cache[key] = now
+            res.opened_app, res.opened_kind = target, kind
+            res.posted_t = now
+            res.injected = True
             return res
         if cmd.verb == "open" and self.live:
             # Opening apps and folders is done by the Freefall app client.

@@ -22,6 +22,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
 | **Server sessions** (`freefall serve --observer --history`): pooled/hedged provider, per-session board/history, background Observer | `src/freefall/server/session.py`, `cli.py` |
 | **Automatic Reflector** (`--reflector` on `run`/`serve`, config `ripcord_reflector`) after each action batch | `src/freefall/brain/loop.py`, `ripcord/factory.py`, `cli.py`, `server/session.py` |
+| **Local `open "AppName"`** for the runtime: Start Menu shortcut / PATH exe / file / folder / URL resolution + duplicate-launch cooldown | `src/freefall/ripcord/open_app.py`, `act/executor.py`, `ripcord/runtime.py` |
 | **Local control API + Flight Deck GUI** (`ripcord api` / `ripcord gui`): `RipcordRuntime`, HTTP + SSE endpoints, single-page frontend in Edge app window | `src/freefall/ripcord/runtime.py`, `api.py`, `web/index.html`, `web/app.css`, `web/app.js`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
@@ -381,6 +382,12 @@ Thinking strength defaults to `low`; pass `--reasoning-effort none` on `run`/`ap
 - **Board/Agent serialization**: all board writes happen on the event loop without awaits inside mutators; Observer,
   Planner and Reflector only communicate via immutable `BoardSnapshot`s, and the existing `RequestPool` bounds
   in-flight model calls (`max_inflight`, priorities USER > OBSERVER > HEDGE).
+- **Local `open "AppName"` (no Win-search loops)**: `Executor(local_open=True)` (used by the runtime) resolves an app
+  name against Start Menu shortcuts (`.lnk/.url`, uninstall/help/readme shortcuts skipped, exact > prefix > contains),
+  then PATH executables; existing paths and URLs open via the OS shell. Dry-run simulates it. A per-target cooldown
+  (8 s) makes a repeated `open "立创EDA"` while the app is loading a no-op instead of spawning duplicate windows. The
+  runtime planner hint additionally says to prefer `open "AppName"` over Win-key search and not to repeat succeeded
+  commands. On this machine `立创EDA` resolves to `嘉立创EDA(专业版).lnk` (`tests/test_ripcord_open_app.py`).
 
 ## `freefall serve` integration
 

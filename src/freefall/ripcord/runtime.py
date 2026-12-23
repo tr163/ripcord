@@ -184,7 +184,9 @@ class RipcordRuntime:
             )
         else:
             killswitch = KillSwitch()
-        self.executor = Executor(make_input_backend(self.live), clock, killswitch, live=self.live)
+        self.executor = Executor(
+            make_input_backend(self.live), clock, killswitch, live=self.live, local_open=True
+        )
         if self.capturer is not None:
             self.capturer.start()
 
@@ -246,8 +248,9 @@ class RipcordRuntime:
         )
         self.brain.hints.append(
             "Ripcord efficiency: finish in fewer turns. Combine independent commands in one reply; "
-            "avoid inspect unless the target is unreadable; keep waits <= 800 ms unless the app is clearly loading; "
-            "if a step fails, try a different approach instead of repeating the same keys or clicks."
+            "prefer `open \"AppName\"` to launch an installed app instead of Win-key search or clicking taskbar icons; "
+            "do not repeat a command that already succeeded; avoid inspect unless the target is unreadable; "
+            "keep waits <= 800 ms unless the app is clearly loading; if a step fails, try a different approach."
         )
         self._observer_stop = asyncio.Event()
         if board is not None and use_observer:
