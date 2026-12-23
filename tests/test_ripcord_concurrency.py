@@ -1,0 +1,216 @@
+import asyncio
+import time
+
+import pytest
+
+from freefall.config import load_config
+from freefall.providers.base import ProviderError
+from freefall.ripcord import factory
+from freefall.ripcord.hedge import HedgedProvider
+from freefall.ripcord.pool import BudgetExceeded, RequestPool
+
+
+# ------------------------------------------------------------------- RequestPool
+
+
+def test_pool_limits_inflight_and_wakes_by_priority():
+    async def scenario():
+        pool = RequestPool(max_inflight=1)
+        await pool.acquire(priority=1)
+        assert pool.inflight == 1
+        order = []
+        gates = {name: asyncio.Event() for name in ("low", "mid", "high")}
+
+        async def waiter(name, priority):
+            await pool.acquire(priority)
+            order.append(name)
+            await gates[name].wait()
+            pool.release()
+
+        low = asyncio.create_task(waiter("low", 5))
+        high = asyncio.create_task(waiter("high", 0))
+        mid = asyncio.create_task(waiter("mid", 2))
+        await asyncio.sleep(0)
+        assert pool.waiting == 3 and pool.inflight == 1
+        pool.release()
+        await asyncio.sleep(0)
+        assert order == ["high"] and pool.inflight == 1
+        gates["high"].set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert order == ["high", "mid"]
+        gates["mid"].set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert order == ["high", "mid", "low"]
+        gates["low"].set()
+        await asyncio.gather(low, mid, high)
+        assert pool.inflight == 0 and pool.waiting == 0
+
+    asyncio.run(scenario())
+
+
+def test_pool_budget_and_clock_roll():
+    now = [100.0]
+    pool = RequestPool(max_inflight=2, max_starts_per_min=2, clock=lambda: now[0])
+
+    async def scenario():
+        async with pool.slot(1):
+            pass
+        async with pool.slot(1):
+            pass
+        with pytest.raises(BudgetExceeded):
+            await pool.acquire(1)
+        now[0] += 61.0  # rolling window expires
+        async with pool.slot(1):
+            pass
+
+    asyncio.run(scenario())
+
+
+def test_pool_cancelled_waiter_does_not_leak_slot():
+    async def scenario():
+        pool = RequestPool(max_inflight=1)
+        await pool.acquire(1)
+        fut = asyncio.create_task(pool.acquire(1))
+        await asyncio.sleep(0)
+        fut.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fut
+        pool.release()
+        assert pool.inflight == 0
+        async with pool.slot(1):
+            assert pool.inflight == 1
+        assert pool.inflight == 0
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------- HedgedProvider
+
+
+class FakeProvider:
+    def __init__(self, chunks=(), *, delay=0.0, error=None, name="fake", space="norm1000"):
+        self.chunks = list(chunks)
+        self.delay = delay
+        self.error = error
+        self.name = name
+        self.coordinate_space = space
+        self.supports_images = True
+        self.timing = {"owner": name}
+        self.calls = 0
+        self.closed = False
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800):
+        self.calls += 1
+        try:
+            for chunk in self.chunks:
+                if self.delay:
+                    await asyncio.sleep(self.delay)
+                yield chunk
+            if self.error is not None:
+                raise self.error
+        finally:
+            self.closed = True
+
+
+def collect(provider, **kw):
+    async def go():
+        out = []
+        async for chunk in provider.stream([], **kw):
+            out.append(chunk)
+        return out
+
+    return asyncio.run(go())
+
+
+def test_hedge_first_usable_line_wins_and_losers_are_closed():
+    slow = FakeProvider(["click 1 1\n"], delay=0.05, name="slow")
+    fast = FakeProvider(["click 2 2\n", "press return\n"], delay=0.005, name="fast")
+    h = HedgedProvider([slow, fast])
+    assert collect(h) == ["click 2 2\n", "press return\n"]
+    assert slow.calls == 1 and fast.calls == 1
+    assert slow.closed is True and h.timing == {"owner": "fast"}
+    assert h.name.startswith("hedge(") and h.coordinate_space == "norm1000"
+
+
+def test_hedge_ignores_unaccepted_lines_until_a_real_command_arrives():
+    chatty = FakeProvider(["I will think about it\n"], delay=0.005, name="prose")
+    cmd = FakeProvider(["click 5 5\n"], delay=0.04, name="cmd")
+    h = HedgedProvider([chatty, cmd], accept=lambda line: line.startswith("click "))
+    assert collect(h) == ["click 5 5\n"]
+    assert chatty.closed is True and h.timing == {"owner": "cmd"}
+
+
+def test_hedge_final_line_without_newline_still_wins_at_done():
+    p = FakeProvider(["done"], name="tail")
+    h = HedgedProvider([p])
+    assert collect(h) == ["done"]
+
+
+def test_hedge_all_fail_raises_last_error():
+    p1 = FakeProvider([], error=RuntimeError("first"), name="a")
+    p2 = FakeProvider([], error=ProviderError("second"), name="b")
+    with pytest.raises(Exception):
+        collect(HedgedProvider([p1, p2]))
+
+
+def test_hedge_winner_midstream_error_propagates_and_loser_never_runs():
+    fast = FakeProvider(["click 1 1\n"], delay=0.005, error=RuntimeError("boom"), name="fast")
+    slow = FakeProvider(["click 9 9\n", "press return\n"], delay=0.05, name="slow")
+    h = HedgedProvider([slow, fast])
+    got = []
+
+    async def go():
+        async for chunk in h.stream([]):
+            got.append(chunk)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(go())
+    assert got == ["click 1 1\n"]  # slow provider's plan never reached the caller
+    time.sleep(0.01)
+    assert slow.closed is True
+
+
+def test_hedge_rejects_mismatched_coordinate_spaces():
+    with pytest.raises(ValueError, match="coordinate_space"):
+        HedgedProvider([FakeProvider(space="pixels"), FakeProvider(space="norm1000")])
+
+
+# ------------------------------------------------------------------- factory/config
+
+
+def test_make_provider_returns_plain_without_hedge(monkeypatch):
+    primary = FakeProvider(name="primary")
+    monkeypatch.setattr(factory, "get_provider", lambda spec, cfg: primary)
+    cfg = type("Cfg", (), {"provider": "p:1", "hedge": []})()
+    assert factory.make_provider(cfg) is primary
+
+
+def test_make_provider_wraps_with_hedge_and_dedupes(monkeypatch):
+    made = []
+
+    def fake_get(spec, cfg):
+        p = FakeProvider(name=spec)
+        made.append(spec)
+        return p
+
+    monkeypatch.setattr(factory, "get_provider", fake_get)
+    cfg = type("Cfg", (), {"provider": "p:1", "hedge": ["opencode-go:deepseek-v4.1-flash-fast", "p:1", "q:2", "q:2"]})()
+    h = factory.make_provider(cfg)
+    assert isinstance(h, HedgedProvider)
+    assert made == ["p:1", "opencode-go:deepseek-v4.1-flash-fast", "q:2"]
+
+
+def test_config_reads_hedge_list_from_explicit_file(tmp_path):
+    path = tmp_path / "ripcord.toml"
+    path.write_text(
+        'provider = "opencode-go:deepseek-v4.1-flash-fast"\n'
+        'hedge = ["opencode-go:deepseek-v4.1-flash", "opencode-go:deepseek-v4.1-flash-fast"]\n'
+        "max_inflight = 3\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.provider == "opencode-go:deepseek-v4.1-flash-fast"
+    assert cfg.hedge == ["opencode-go:deepseek-v4.1-flash", "opencode-go:deepseek-v4.1-flash-fast"]
+    assert cfg.max_inflight == 3
