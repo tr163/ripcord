@@ -16,7 +16,9 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **HedgedProvider** — race N provider streams, first usable line wins, losers cancelled | `src/freefall/ripcord/hedge.py` |
 | **RequestPool** — priority + in-flight limit + per-minute budget guard | `src/freefall/ripcord/pool.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) | `src/freefall/ripcord/stt.py` |
-| Config/CLI wiring: `hedge`, `max_inflight`, `--hedge` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
+| Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
+| Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
+| Live smoke script (real DeepSeek via OpenCode Go) | `scripts/ripcord_live_smoke.py` |
 
 ## OpenCode Go (DeepSeek V4.1 Flash 1214)
 
@@ -53,7 +55,23 @@ max_inflight = 4
 ```
 
 `HedgedProvider` also preserves Freefall's `StreamGuard` semantics: chunks are passed through unchanged, and the winner
-lock means a second plan can never start executing after the first one won.
+lock means a second plan can never start executing after the first one won. By default the winner is decided only when a
+complete line is a **valid Freefall command** (`parse_line` returns a `Command`); commentary/prose lines are not enough
+to win.
+
+## Concurrent Observer and the shared board in `freefall run`
+
+Add `--observer` to run the read-only `WorldObserver` as a background task on the same screen ring. The planner reads the
+latest observation/action log/task via `BoardSnapshot` (injected as a `[ripcord board]` block in its user context on every
+turn), while the Observer writes `WorldBoard` and never executes anything:
+
+```bash
+freefall run --observer --provider opencode-go:deepseek-v4.1-flash-fast --dry-run --text "..."
+```
+
+Implementation: `Brain(board=...)` publishes each turn's frame mark, records every queued command in `ActionLog`, and
+appends `render_context()` to the context (private hints stay out of the telemetry copy). `observe_frames()` drives the
+Observer loop; the CLI cancels it in `finally`.
 
 ## Shared blackboard and agents (library, v0.1)
 
@@ -75,9 +93,8 @@ decision = listener.text_submit("search bilbil", now=0.0)   # start
 # pool.slot(priority) and HedgedProvider([...]) manage concurrent model calls
 ```
 
-The current v0.1 wires the **OpenCode Go provider** and **hedged provider wrapper** into `freefall run`; the blackboard,
-Listener and Observer are provided as tested library primitives and are the base for wiring the concurrent loops into
-the brain server in the next milestone.
+The `--observer` flag and hedged provider are wired into `freefall run`; the Listener state machine and sherpa-onnx STT
+adapter are tested library primitives ready to be wired into the voice pipeline.
 
 ## Local streaming STT (sherpa-onnx)
 
@@ -100,14 +117,23 @@ final = stt.finish()                             # flush trailing partial as fin
 .venv/Scripts/python.exe -m pytest tests/test_opencode_go_provider.py tests/test_ripcord_*.py -q
 ```
 
-Real Go endpoint smoke (not a formal benchmark): `deepseek-v4.1-flash-fast`, 20-token text prompt — single stream
-first token ~1.49 s; the same turn hedged with a second stream returned first token at ~0.93 s.
+Live smoke against the real OpenCode Go endpoint (synthetic account-settings screen, 1280x720 JPEG):
+
+```bash
+export OPENCODE_API_KEY="oc_sk_..."
+.venv/Scripts/python.exe scripts/ripcord_live_smoke.py
+```
+
+Recorded run (2026-12-23): Observer described the screen and produced 6 elements in ~2.1 s; the hedged planner
+(`deepseek-v4.1-flash-fast` raced with `deepseek-v4.1-flash`) picked the fast winner, first valid command line at
+~1.2 s: `click 902 897` (0-1000 grid on the “Save changes” button) + `done "Clicked the 'Save changes' button."`;
+Listener start/restart/queue transitions passed. Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
-- Wire `Blackboard` + `Listener` + `WorldObserver` into the freefall brain server loop (v0.2)
-- Optional hedged concurrency defaults and Go allowance budget display
-- End-to-end microphone → sherpa-onnx → Listener → planner on Windows
+- Wire the `Listener` + `sherpa-onnx` events into the live microphone/voice pipeline
+- Expose the server (`freefall serve`) session to the blackboard and Observer
+- Go allowance/budget display in CLI and `RequestPool` enforcement across all model calls
 - Validate the Freefall Windows preview client on this machine
 
 ## Lineage

@@ -11,7 +11,8 @@ from freefall.ripcord.board import (
     render_context,
 )
 from freefall.ripcord.listener import QUEUE, RESTART, START, Listener
-from freefall.ripcord.observer import WorldObserver, parse_observation
+from freefall.ripcord.observer import WorldObserver, observe_frames, parse_observation
+from freefall.capture.ring import FrameRing
 from freefall.types import Frame
 
 
@@ -172,3 +173,29 @@ def test_world_observer_empty_reply_raises_and_does_not_write():
     with pytest.raises(ProviderError):
         asyncio.run(WorldObserver(FakeObserverProvider([]), board).observe(frame, seq=1))
     assert board.snapshot().observation is None
+
+
+def test_observe_frames_background_loop_observes_new_frames():
+    async def go():
+        board = Blackboard()
+        ring = FrameRing()
+        provider = FakeObserverProvider(
+            ['{"app":"Edge","summary":"search page","elements":[],"changes":[]}']
+        )
+        task = asyncio.create_task(observe_frames(board, ring, provider, poll_s=0.01))
+        try:
+            await asyncio.sleep(0.03)
+            assert board.snapshot().observation is None
+            ring.push(Frame(b"jpeg", 8, 6, 1.0))
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                if board.snapshot().observation is not None:
+                    break
+            obs = board.snapshot().observation
+            assert obs is not None and obs.summary == "search page"
+            assert provider.calls[0][1][0].width == 8
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(go())

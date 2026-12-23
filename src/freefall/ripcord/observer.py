@@ -6,9 +6,10 @@ the prompt and keeps its own eyes on the latest frame.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from typing import Any
+from typing import Any, Callable
 
 from ..providers.base import Frame, Message, ProviderError
 from .board import Blackboard, Observation
@@ -78,3 +79,44 @@ class WorldObserver:
         obs = parse_observation(text, t=frame.t if t is None else t, frame_seq=seq)
         self.board.publish_observation(obs)
         return obs
+
+
+async def observe_frames(
+    board: Blackboard,
+    ring,
+    provider,
+    *,
+    stop: asyncio.Event | None = None,
+    on_observation: Callable[[Observation], None] | None = None,
+    on_error: Callable[[BaseException], None] | None = None,
+    poll_s: float = 0.1,
+    min_interval_s: float = 0.0,
+) -> None:
+    """Background loop: observe each newly captured frame and write the board.
+
+    One Observer call runs at a time (latest-wins); a slow frame is skipped
+    rather than queued. Errors are reported through `on_error` and do not stop
+    the loop.
+    """
+    worker = WorldObserver(provider, board)
+    seen = -1
+    while not (stop is not None and stop.is_set()):
+        frame = ring.newest()
+        if frame is None or frame.seq == seen:
+            await asyncio.sleep(poll_s)
+            continue
+        seen = frame.seq
+        try:
+            obs = await worker.observe(frame, seq=frame.seq)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - observer failures must not kill the planner
+            if on_error is not None:
+                on_error(exc)
+            if min_interval_s:
+                await asyncio.sleep(min_interval_s)
+            continue
+        if on_observation is not None:
+            on_observation(obs)
+        if min_interval_s:
+            await asyncio.sleep(min_interval_s)

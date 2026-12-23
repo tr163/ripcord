@@ -584,6 +584,7 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        board=None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -592,6 +593,8 @@ class Brain:
         self.frames_held = frames_held
         self._verify_held: str | None = None  # why the last done check was not judged
         self.frame_ready = frame_ready
+        # Ripcord shared blackboard (freefall.ripcord.board.Blackboard) or None.
+        self.board = board
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -2045,6 +2048,13 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        board = self.board
+        if board is not None:
+            from ..ripcord.board import FrameMark
+
+            board.publish_frame(
+                FrameMark(seq=frame.seq, t=frame.t, width=frame.width, height=frame.height, jpeg_size=len(frame.jpeg))
+            )
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -2103,6 +2113,13 @@ class Brain:
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
+        if board is not None:
+            from ..ripcord.board import render_context
+
+            board_text = render_context(board.snapshot())
+            if board_text:
+                context = f"{context}\n\n[ripcord board]\n{board_text}"
+                logged = f"{logged}\n\n[ripcord board]\n{board_text}"
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -2209,6 +2226,10 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                if board is not None:
+                    from ..ripcord.board import ActionRecord
+
+                    board.record_action(ActionRecord(t=now, line=p.raw, ok=True, detail="queued"))
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
@@ -2919,6 +2940,8 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        if self.board is not None:
+            self.board.set_task(task)
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:

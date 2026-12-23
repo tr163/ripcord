@@ -991,7 +991,9 @@ async def _run_async(args, cfg: Config) -> int:
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
     from .act.focus import make_front_app
+    from .ripcord.board import Blackboard
 
+    board = Blackboard() if getattr(args, "observer", False) else None
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1008,6 +1010,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        board=board,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1051,6 +1054,8 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    observer_task = None
+    observer_stop = asyncio.Event()
     try:
         if args.voice or args.voice_file:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
@@ -1083,6 +1088,20 @@ async def _run_async(args, cfg: Config) -> int:
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
+        if board is not None:
+            from .ripcord.observer import observe_frames
+
+            observer_provider = getattr(provider, "providers", [provider])[0]
+            observer_task = asyncio.create_task(
+                observe_frames(
+                    board,
+                    ring,
+                    observer_provider,
+                    stop=observer_stop,
+                    on_observation=lambda obs: out(f"observer: {obs.app or '?'} - {obs.summary}"),
+                    on_error=lambda exc: out(f"observer error: {str(exc)[:200]}"),
+                )
+            )
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
@@ -1092,6 +1111,10 @@ async def _run_async(args, cfg: Config) -> int:
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
     finally:
+        if observer_task is not None:
+            observer_stop.set()
+            observer_task.cancel()
+            await asyncio.gather(observer_task, return_exceptions=True)
         executor.release_all()
         capturer.stop()
         if monitor:
@@ -1484,6 +1507,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="VENDOR:MODEL",
         help="Ripcord: race this extra provider on each turn (repeatable); only the first usable line runs",
+    )
+    r.add_argument(
+        "--observer",
+        action="store_true",
+        help="Ripcord: run the read-only screen Observer concurrently and feed the shared blackboard",
     )
     r.add_argument(
         "--decider",

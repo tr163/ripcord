@@ -13,10 +13,6 @@ from typing import Any, AsyncIterator, Callable, Sequence
 from ..providers.base import Frame, Message, ProviderError, ToolSpec
 
 
-def _any_line(line: str) -> bool:
-    return bool(line.strip())
-
-
 class HedgedProvider:
     """Provider-compatible wrapper over N racing providers with one winner."""
 
@@ -27,7 +23,7 @@ class HedgedProvider:
         if len(spaces) > 1:
             raise ValueError(f"hedged providers disagree on coordinate_space: {sorted(map(str, spaces))}")
         self.providers = list(providers)
-        self.accept = accept or _any_line
+        self.accept = accept
         self.name = "hedge(" + " | ".join(str(getattr(p, "name", type(p).__name__)) for p in self.providers) + ")"
         self._winner: Any = None
 
@@ -43,12 +39,32 @@ class HedgedProvider:
     def supports_images(self) -> bool:
         return all(getattr(p, "supports_images", False) for p in self.providers)
 
-    def _accepted(self, text: str, *, finished: bool) -> bool:
+    def _make_accept(self, images: Sequence[Frame]) -> Callable[[str], bool]:
+        """Explicit accept wins; otherwise a line must be a valid command."""
+        if self.accept is not None:
+            return self.accept
+        from ..commands import Command, NORM1000, parse_line
+
+        if self.coordinate_space == NORM1000:
+            width = height = 1001
+        else:
+            width = getattr(images[-1], "width", None) if images else None
+            height = getattr(images[-1], "height", None) if images else None
+
+        def acceptable(line: str) -> bool:
+            text = line.strip()
+            if not text:
+                return False
+            return isinstance(parse_line(text, width=width, height=height), Command)
+
+        return acceptable
+
+    def _accepted(self, text: str, *, finished: bool, accept: Callable[[str], bool]) -> bool:
         lines = text.split("\n")
         complete = lines[:-1]
         if finished and lines[-1].strip():
             complete = [*complete, lines[-1]]
-        return any(self.accept(line) for line in complete)
+        return any(accept(line) for line in complete)
 
     async def _pump(self, idx: int, provider, messages, images, tools, max_tokens, q: asyncio.Queue) -> None:
         stream = provider.stream(messages, images=images, tools=tools, max_tokens=max_tokens)
@@ -77,6 +93,7 @@ class HedgedProvider:
         max_tokens: int = 800,
     ) -> AsyncIterator[Any]:
         q: asyncio.Queue = asyncio.Queue()
+        accept = self._make_accept(images)
         tasks = [
             asyncio.create_task(self._pump(i, p, messages, images, tools, max_tokens, q))
             for i, p in enumerate(self.providers)
@@ -98,11 +115,11 @@ class HedgedProvider:
                 if kind == "chunk":
                     raw[idx].append(payload)
                     buffers[idx] += str(payload)
-                    if self._accepted(buffers[idx], finished=False):
+                    if self._accepted(buffers[idx], finished=False, accept=accept):
                         winner = idx
                 elif kind == "done":
                     finished.add(idx)
-                    if self._accepted(buffers[idx], finished=True):
+                    if self._accepted(buffers[idx], finished=True, accept=accept):
                         winner = idx
                         winner_finished = True
                 else:

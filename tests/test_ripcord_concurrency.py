@@ -143,9 +143,17 @@ def test_hedge_ignores_unaccepted_lines_until_a_real_command_arrives():
 
 
 def test_hedge_final_line_without_newline_still_wins_at_done():
-    p = FakeProvider(["done"], name="tail")
+    p = FakeProvider(["press return"], name="tail")
     h = HedgedProvider([p])
-    assert collect(h) == ["done"]
+    assert collect(h) == ["press return"]
+
+
+def test_hedge_default_rejects_prose_lines():
+    chatty = FakeProvider(["Let me look at the screen\n", "click 9 9\n"], delay=0.05, name="chatty")
+    cmd = FakeProvider(["click 5 5\n"], delay=0.01, name="cmd")
+    h = HedgedProvider([chatty, cmd])
+    assert collect(h) == ["click 5 5\n"]
+    assert chatty.closed is True and h.timing == {"owner": "cmd"}
 
 
 def test_hedge_all_fail_raises_last_error():
