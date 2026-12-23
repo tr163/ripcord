@@ -22,6 +22,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
 | **Server sessions** (`freefall serve --observer --history`): pooled/hedged provider, per-session board/history, background Observer | `src/freefall/server/session.py`, `cli.py` |
 | **Automatic Reflector** (`--reflector` on `run`/`serve`, config `ripcord_reflector`) after each action batch | `src/freefall/brain/loop.py`, `ripcord/factory.py`, `cli.py`, `server/session.py` |
+| **Local control API** (`ripcord api`): persistent `RipcordRuntime`, HTTP + SSE endpoints for the desktop GUI | `src/freefall/ripcord/runtime.py`, `api.py`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
 | Brain ↔ blackboard integration (frame marks, action log, context injection) | `src/freefall/brain/loop.py` |
@@ -265,6 +266,39 @@ ripcord> /quit
 - Implementation: `src/freefall/ripcord/chat.py` (`chat_loop`, injectable `read_line` for tests) +
   `freefall.cli.normalize_argv(["chat", ...]) -> ["run", ..., "--chat"]`; tests in `tests/test_ripcord_chat.py`
 
+## Local control API (`ripcord api`, backend for the desktop GUI)
+
+```powershell
+.\.venv\Scripts\ripcord.exe api --provider opencode-go:deepseek-v4.1-flash-fast `
+  --observer --reflector --history --dry-run --port 8791
+# Ripcord control API: http://127.0.0.1:8791/
+```
+
+`RipcordRuntime` keeps one persistent setup (provider pool, capture ring, blackboard/history, Observer, Reflector,
+safety gate, executor) and runs one task at a time; events go to an in-process `EventBus`.
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/` | GET | landing page (future GUI will live here) |
+| `/api/status` | GET | started/busy/live/provider/model/hedge/observer/reflector/history/active_task/uptime/log tail |
+| `/api/board` | GET | blackboard snapshot: task, frame mark, observation, intent, recent actions, reflection |
+| `/api/history` | GET | `?kind=action,observation&last=20&text=...&limit=N` → archived events |
+| `/api/task` | POST | `{"text":"open notepad"}` → `202 {"id","text","state":"working"}`; `409` while busy, `400` on bad body |
+| `/api/stop` | POST | cancel the running task, release held input, return status |
+| `/api/events` | GET | SSE stream: initial `status` frame, then `log` / `task` / `result` / `observer` / `status` events; `: ping` heartbeat |
+
+```bash
+curl -s http://127.0.0.1:8791/api/status
+curl -s -X POST http://127.0.0.1:8791/api/task -H 'Content-Type: application/json' -d '{"text":"hello api"}'
+curl -s http://127.0.0.1:8791/api/board
+curl -s http://127.0.0.1:8791/api/history?kind=action\&last=5
+curl -N http://127.0.0.1:8791/api/events
+```
+
+Implementation: `runtime.py` (`EventBus`, `RuntimePrinter`, `RipcordRuntime.start/submit_task/stop/close/status/
+board_dict/history_events`), `api.py` (`create_app`, `event_stream`, `serve`), CLI `api` subcommand; `--no-capture` is a
+test harness switch (inject frames via `runtime.ring`).
+
 ## `freefall serve` integration
 
 Every serve session now builds its planner through `make_provider(cfg, get_provider_func=get_provider)`, so `hedge`
@@ -312,6 +346,11 @@ Recorded runs (2026-12-24):
 - Interactive CLI verified: `printf 'hello\n/help\n/history\n/quit\n' | .venv/Scripts/ripcord.exe chat --provider
   fake:demo --dry-run --no-tap --quiet --history` ran the task (`result: done after 1 turn(s), 5 command(s)`), printed
   help, recalled the archived events from `/history`, and exited cleanly; 4 `test_ripcord_chat.py` tests pass
+- Control API verified live on Windows: `ripcord.exe api --provider fake:demo --dry-run --history --port 8792` →
+  `/api/status` started/not busy, `POST /api/task {"text":"hello api"}` → 202, `/api/board` showed the task + 5
+  actions + 1280-wide frame, `/api/history?kind=action&last=1` returned the final `done` line, `/api/stop` returned
+  `busy=false`; `tests/test_ripcord_api.py` (HTTP endpoints, 202/409/400, SSE status/events/heartbeat/unsubscribe,
+  persistent two-task runtime with history) passes
 - `freefall ripcord-usage` returned live rolling/weekly/monthly limits from Go
 - Server tests (`test_server`, session tests, `test_serve_args`, new `test_ripcord_server`: 84 tests) pass; the new
   tests verify a local serve Session runs a two-turn task through the pooled provider with `[ripcord board]` context,
@@ -329,6 +368,8 @@ Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
+- **Desktop GUI frontend** on top of `ripcord api` (Edge `--app` window: chat view, live log/SSE, status, start/stop,
+  history/board panels)
 - Chat window voice input / live microphone hotkeys (current chat is text-only, one task per line)
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
 - Validate the Freefall Windows preview client on this machine (capture dry-run already passes; live injection and

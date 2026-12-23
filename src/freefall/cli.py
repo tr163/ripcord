@@ -1348,6 +1348,38 @@ def cmd_ripcord_history(args) -> int:
     return 0
 
 
+def cmd_api(args) -> int:
+    from .ripcord.api import serve
+    from .ripcord.runtime import RipcordRuntime
+
+    cfg = _config_from_args(args)
+
+    async def go() -> None:
+        runtime = RipcordRuntime(
+            cfg,
+            live=bool(getattr(args, "live", False)),
+            no_tap=bool(getattr(args, "no_tap", False)),
+            use_capture=not bool(getattr(args, "no_capture", False)),
+        )
+        await runtime.start()
+        print(
+            f"Ripcord control API: http://{args.host}:{args.port}/  "
+            "(GET /api/status, /api/board, /api/history, /api/events; POST /api/task, /api/stop)",
+            flush=True,
+        )
+        try:
+            await serve(runtime, host=args.host, port=args.port)
+        finally:
+            await runtime.close()
+
+    try:
+        asyncio.run(go())
+    except KeyboardInterrupt:
+        print("\nstopped (Ctrl+C)")
+        return 130
+    return 0
+
+
 def cmd_run(args) -> int:
     from .typed_text import scrub_console
 
@@ -1749,6 +1781,24 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+
+    a = sub.add_parser("api", help="Ripcord: local HTTP/SSE control API (backend for the desktop GUI)")
+    common(a)
+    a.add_argument("--host", default="127.0.0.1")
+    a.add_argument("--port", type=int, default=8791)
+    a.add_argument("--provider", help="vendor:model, e.g. opencode-go:deepseek-v4.1-flash-fast")
+    a.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | ...")
+    a.add_argument("--hedge", action="append", metavar="VENDOR:MODEL", help="Ripcord: extra provider to race")
+    a.add_argument("--observer", action="store_true", help="Ripcord: read-only Observer on the shared board")
+    a.add_argument("--reflector", action="store_true", help="Ripcord: low-thinking JSON reflector after batches")
+    a.add_argument("--history", action="store_true", help="Ripcord: persist history.jsonl + frames/")
+    a.add_argument("--runs-dir")
+    a.add_argument("--no-tap", action="store_true", help="disable the Esc/user-input hook")
+    a.add_argument("--no-capture", action="store_true", help="skip screen capture (test harness)")
+    mode = a.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", default=True, help="plan commands, inject nothing (default)")
+    mode.add_argument("--live", action="store_true", help="inject real mouse/keyboard input")
+    a.set_defaults(func=cmd_api)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
