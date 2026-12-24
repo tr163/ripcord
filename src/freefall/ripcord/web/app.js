@@ -70,6 +70,7 @@
     if (/^gate:|^step_done/.test(raw)) return 'gate';
     if (/^observer/.test(raw)) return 'observer';
     if (/^reflector/.test(raw)) return 'reflector';
+    if (/^supervisor/.test(raw)) return 'supervisor';
     if (/^queued|^\[queued\]/.test(raw)) return 'queued';
     if (/^task:/.test(raw)) return 'task-line';
     if (/^result:/.test(raw)) return 'result-line';
@@ -133,7 +134,7 @@
     $('modelName').title = s.model || s.provider || '';
     const hedge = Array.isArray(s.hedge) && s.hedge.length ? ` +HEDGE×${s.hedge.length}` : '';
     $('footModel').textContent =
-      `${s.model || ''}${hedge}  ·  OBS ${s.observer ? 'ON' : 'OFF'} · REF ${s.reflector ? 'ON' : 'OFF'} · HIST ${s.history ? 'ON' : 'OFF'}`;
+      `${s.model || ''}${hedge}  ·  OBS ${s.observer ? 'ON' : 'OFF'} · REF ${s.reflector ? 'ON' : 'OFF'} · SUP ${s.supervisor ? 'ON' : 'OFF'} · HIST ${s.history ? 'ON' : 'OFF'}`;
     $('uptime').textContent = fmtUptime(s.uptime_s);
 
     const queueLen = Array.isArray(s.queue) ? s.queue.length : 0;
@@ -178,6 +179,24 @@
     $('boardVersion').textContent = `v${b.version ?? 0}`;
     const f = b.frame;
     $('boardFrame').textContent = f ? `${f.width || '?'}×${f.height || '?'} #${f.seq}` : '—';
+
+    const planList = $('planList');
+    planList.textContent = '';
+    const plan = b.plan;
+    if (!plan || !Array.isArray(plan.steps) || !plan.steps.length) {
+      planList.appendChild(el('li', 'empty', 'No plan yet (start with --supervisor).'));
+    } else {
+      plan.steps.forEach((step) => {
+        const status = step.status || 'pending';
+        const li = el('li', `plan-${status}`);
+        const mark = status === 'done' ? '✓' : status === 'active' ? '▸' : status === 'blocked' ? '!' : '·';
+        li.appendChild(el('span', 'plan-mark', mark));
+        const title = `${step.id}. ${step.title}`;
+        li.appendChild(el('span', 'plan-text', title));
+        if (step.note) li.title = `${title} — ${step.note}`;
+        planList.appendChild(li);
+      });
+    }
 
     const o = b.observation;
     $('obsSummary').textContent = o ? `${o.app ? o.app + ' — ' : ''}${o.summary || ''}` : 'No observation yet.';

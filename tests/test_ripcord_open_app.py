@@ -82,6 +82,33 @@ def test_executor_local_open_dry_run_and_live_dedupe(monkeypatch):
     assert res1.injected is True and res2.injected is True
 
 
+def test_executor_click_dedupe_suppresses_repeated_same_point_clicks():
+    from freefall.commands import parse_line
+    from freefall.types import DisplayGeometry, Frame
+
+    class Clock:
+        t = 0.0
+
+        def now(self):
+            return self.t
+
+    clock = Clock()
+    executor = Executor(
+        DryRunBackend(), clock, live=False, dedupe_clicks=True, max_same_clicks=2, click_window_s=15.0
+    )
+    cmd = parse_line("click 710 400 left", width=1280, height=720)
+    assert isinstance(cmd, Command)
+    frame = Frame(b"", 1280, 720, 0.0, display=DisplayGeometry(1, 0, 0, 1280, 720, 1.0))
+    r1 = asyncio.run(executor.execute(cmd, frame))
+    r2 = asyncio.run(executor.execute(cmd, frame))
+    r3 = asyncio.run(executor.execute(cmd, frame))  # third identical click within 15 s -> no-op
+    assert r1.events and r2.events and r3.events == []
+    assert r3.posted_t is not None and r3.error is None
+    clock.t = 16.0
+    r4 = asyncio.run(executor.execute(cmd, frame))  # window elapsed -> allowed again
+    assert r4.events
+
+
 def test_executor_default_local_open_off_keeps_upstream_behaviour():
     clock = SessionClock()
     cmd = Command("open", {"text": "立创EDA"}, 'open "立创EDA"', 0)

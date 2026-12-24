@@ -93,6 +93,7 @@ class RipcordRuntime:
         self.board = None
         self.history = None
         self.provider = None
+        self.supervisor = None
         self.brain = None
         self.executor = None
         self.capturer = None
@@ -126,7 +127,7 @@ class RipcordRuntime:
         from ..clock import SessionClock
         from ..decide import get_decider
         from ..ripcord.board import Blackboard
-        from ..ripcord.factory import make_observer_provider, make_provider, make_reflector
+        from ..ripcord.factory import make_observer_provider, make_provider, make_reflector, make_supervisor
         from ..ripcord.history import HistoryStore
         from ..safety import KillSwitch, SafetyGate, terminal_confirm
         from ..tasks import TaskStore
@@ -185,7 +186,15 @@ class RipcordRuntime:
         else:
             killswitch = KillSwitch()
         self.executor = Executor(
-            make_input_backend(self.live), clock, killswitch, live=self.live, local_open=True, open_cooldown_s=30.0
+            make_input_backend(self.live),
+            clock,
+            killswitch,
+            live=self.live,
+            local_open=True,
+            open_cooldown_s=30.0,
+            dedupe_clicks=True,
+            max_same_clicks=2,
+            click_window_s=15.0,
         )
         if self.capturer is not None:
             self.capturer.start()
@@ -209,14 +218,22 @@ class RipcordRuntime:
             self._history_dir = str(history_dir)
             out(f"history: {history_dir}")
         use_reflector = bool(getattr(cfg, "ripcord_reflector", False))
+        use_supervisor = bool(getattr(cfg, "ripcord_supervisor", False))
         use_observer = bool(getattr(cfg, "ripcord_observer", False))
         self.board = board = (
-            Blackboard(history=self.history) if (self.history is not None or use_reflector or use_observer) else None
+            Blackboard(history=self.history)
+            if (self.history is not None or use_reflector or use_supervisor or use_observer)
+            else None
         )
         reflector = None
         if use_reflector and board is not None:
             reflector = make_reflector(cfg, board, base_provider=provider)
             out(f"reflector: low-thinking {cfg.provider}")
+        supervisor = None
+        if use_supervisor and board is not None:
+            supervisor = make_supervisor(cfg, board, base_provider=provider)
+            out(f"supervisor: control agent (low-thinking {cfg.provider})")
+        self.supervisor = supervisor
         front_app = make_front_app() if self.live else None
         ax_chain = None if sys.platform == "win32" else element_chain
         self.brain = Brain(
@@ -235,6 +252,7 @@ class RipcordRuntime:
             front_app=front_app,
             board=board,
             reflector=reflector,
+            supervisor=supervisor,
             config=BrainConfig(
                 max_turns=cfg.max_turns if cfg.max_turns > 0 else (24 if self.live else 12),
                 max_seconds=cfg.max_seconds,
@@ -249,8 +267,11 @@ class RipcordRuntime:
         self.brain.hints.append(
             "Ripcord efficiency: finish in fewer turns. Combine independent commands in one reply; "
             "prefer `open \"AppName\"` to launch an installed app instead of Win-key search or clicking taskbar icons; "
-            "do not repeat a command that already succeeded; avoid inspect unless the target is unreadable; "
-            "keep waits <= 800 ms unless the app is clearly loading; if a step fails, try a different approach."
+            "for a website use `open \"https://...\"` directly instead of ctrl+l/type/return, and never open the "
+            "same URL twice; click a video/title once, wait briefly, then click the player and press f for fullscreen; "
+            "do not repeat the same click more than twice (a link may open a new tab — use the new tab instead of "
+            "clicking again); avoid inspect unless the target is unreadable; keep waits <= 800 ms unless the app is "
+            "clearly loading; if a step fails, try a different approach."
         )
         self._observer_stop = asyncio.Event()
         if board is not None and use_observer:
@@ -303,6 +324,7 @@ class RipcordRuntime:
             "hedge": list(getattr(self.cfg, "hedge", []) or []),
             "observer": bool(getattr(self.cfg, "ripcord_observer", False)),
             "reflector": bool(getattr(self.cfg, "ripcord_reflector", False)),
+            "supervisor": bool(getattr(self.cfg, "ripcord_supervisor", False)),
             "history": self._history_dir is not None,
             "history_dir": self._history_dir,
             "active_task_id": self._active_task_id,
@@ -327,6 +349,7 @@ class RipcordRuntime:
             "intent": asdict(snap.intent) if snap.intent is not None else None,
             "actions": [asdict(a) for a in snap.actions],
             "reflection": asdict(snap.reflection) if snap.reflection is not None else None,
+            "plan": asdict(snap.plan) if snap.plan is not None else None,
         }
 
     def history_events(self, *, kinds=None, last=None, text=None, limit=None) -> list[dict]:

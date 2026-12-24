@@ -197,6 +197,7 @@ class Config:
     ripcord_observer: bool = False  # serve/run: background read-only screen Observer on the shared board
     ripcord_history: bool = False  # serve/run: persist history.jsonl + frames/ archive
     ripcord_reflector: bool = False  # serve/run: low-thinking JSON reflector after each action batch
+    ripcord_supervisor: bool = False  # serve/run: Supervisor control agent (plans steps, labels progress, guides turns)
 
     # capture
     max_edge: int = 1280

@@ -400,10 +400,12 @@ class Session:
         self.board = None
         self._observer_task = None
         self._reflector = None
+        self._supervisor = None
         if (
             getattr(cfg, "ripcord_observer", False)
             or getattr(cfg, "ripcord_history", False)
             or getattr(cfg, "ripcord_reflector", False)
+            or getattr(cfg, "ripcord_supervisor", False)
         ):
             from ..ripcord.board import Blackboard
 
@@ -1055,6 +1057,12 @@ class Session:
             self._reflector = make_reflector(
                 cfg, self.board, base_provider=chosen_provider, get_provider_func=get_provider
             )
+        if self.board is not None and getattr(cfg, "ripcord_supervisor", False) and self._supervisor is None:
+            from ..ripcord.factory import make_supervisor
+
+            self._supervisor = make_supervisor(
+                cfg, self.board, base_provider=chosen_provider, get_provider_func=get_provider
+            )
         b = SessionBrain(
             provider=chosen_provider,
             decider=decision,
@@ -1072,6 +1080,7 @@ class Session:
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             board=self.board,
             reflector=self._reflector,
+            supervisor=self._supervisor,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),

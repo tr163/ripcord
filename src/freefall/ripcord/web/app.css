@@ -479,6 +479,7 @@ kbd {
 
 .line.observer { color: var(--ok); }
 .line.reflector { color: var(--accent-2); }
+.line.supervisor { color: #c9a7ff; }
 .line.queued { color: var(--info); }
 .line.task-line { color: var(--accent); }
 .line.say { color: #ffe1b8; }
@@ -677,7 +678,32 @@ h3 {
   background: rgba(255, 255, 255, 0.025);
 }
 
-.action-list, .history-list { list-style: none; margin: 0; padding: 0; }
+.action-list, .history-list, .plan-list { list-style: none; margin: 0; padding: 0; }
+
+.plan-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+  animation: lineIn 0.2s ease both;
+  word-break: break-word;
+}
+.plan-list .plan-mark {
+  font-family: var(--mono);
+  font-size: 11px;
+  width: 12px;
+  flex: none;
+  color: var(--muted);
+}
+.plan-list li.plan-done { color: var(--ok); }
+.plan-list li.plan-done .plan-mark { color: var(--ok); }
+.plan-list li.plan-active { color: var(--ink); font-weight: 600; }
+.plan-list li.plan-active .plan-mark { color: var(--accent); }
+.plan-list li.plan-blocked { color: #ff8798; }
+.plan-list li.plan-blocked .plan-mark { color: var(--danger); }
+.plan-list li.empty { color: var(--muted); font-size: 12px; }
 
 .action-list li {
   display: flex;

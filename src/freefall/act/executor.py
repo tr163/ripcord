@@ -52,6 +52,9 @@ class Executor:
         live: bool = False,
         local_open: bool = False,
         open_cooldown_s: float = 8.0,
+        dedupe_clicks: bool = False,
+        max_same_clicks: int = 2,
+        click_window_s: float = 15.0,
     ):
         self.backend = backend
         self.clock = clock
@@ -60,6 +63,10 @@ class Executor:
         self.local_open = local_open
         self.open_cooldown_s = open_cooldown_s
         self._opened_cache: dict[str, float] = {}
+        self.dedupe_clicks = dedupe_clicks
+        self.max_same_clicks = max(1, int(max_same_clicks))
+        self.click_window_s = float(click_window_s)
+        self._click_history: dict[tuple, list[float]] = {}
         self.user_event_count: Callable[[], int] | None = None
         self.held = HeldState()
         # Where the last posted pointer event went, and where the held mouse
@@ -111,6 +118,22 @@ class Executor:
         if cmd.verb not in INPUT_VERBS:
             res.posted_t = self.clock.now()
             return res
+        if self.dedupe_clicks and cmd.verb in ("click", "double"):
+            x, y = cmd.args.get("x"), cmd.args.get("y")
+            if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                key = (int(x), int(y), str(cmd.args.get("button", "left")), cmd.verb)
+                now = self.clock.now()
+                recent = [t for t in self._click_history.get(key, []) if now - t < self.click_window_s]
+                if len(recent) >= self.max_same_clicks:
+                    # Repeated identical click (e.g. an ad/carousel link opening a
+                    # new tab every time): accept as a no-op instead of piling up
+                    # duplicate tabs/windows.
+                    res.posted_t = now
+                    res.injected = False
+                    self._click_history[key] = recent
+                    return res
+                recent.append(now)
+                self._click_history[key] = recent
         limit = getattr(self.backend, "max_type_chars", None)
         if cmd.verb == "type" and limit is not None:
             # A backend that types one character at a time (Windows, public

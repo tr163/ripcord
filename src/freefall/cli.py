@@ -103,6 +103,7 @@ def _config_from_args(args) -> Config:
         "ripcord_observer": True if getattr(args, "observer", False) else None,
         "ripcord_history": True if getattr(args, "history", False) else None,
         "ripcord_reflector": True if getattr(args, "reflector", False) else None,
+        "ripcord_supervisor": True if getattr(args, "supervisor", False) else None,
     }
     extra = {"app_provider": args.app_provider} if getattr(args, "app_provider", None) else {}
     cfg = load_config(getattr(args, "config", None), overrides, **extra)
@@ -1005,11 +1006,13 @@ async def _run_async(args, cfg: Config) -> int:
         history = HistoryStore(history_dir)
         out(f"history: {history_dir}")
     use_reflector = getattr(args, "reflector", False) or getattr(cfg, "ripcord_reflector", False)
+    use_supervisor = getattr(args, "supervisor", False) or getattr(cfg, "ripcord_supervisor", False)
     board = (
         Blackboard(history=history)
         if (
             history is not None
             or use_reflector
+            or use_supervisor
             or getattr(args, "observer", False)
             or getattr(cfg, "ripcord_observer", False)
         )
@@ -1021,6 +1024,12 @@ async def _run_async(args, cfg: Config) -> int:
 
         reflector = make_reflector(cfg, board, base_provider=provider)
         out(f"reflector: low-thinking {cfg.provider}")
+    supervisor = None
+    if use_supervisor and board is not None:
+        from .ripcord.factory import make_supervisor
+
+        supervisor = make_supervisor(cfg, board, base_provider=provider)
+        out(f"supervisor: control agent (low-thinking {cfg.provider})")
     brain = Brain(
         provider=provider,
         decider=decider,
@@ -1039,6 +1048,7 @@ async def _run_async(args, cfg: Config) -> int:
         front_app=make_front_app() if live else None,
         board=board,
         reflector=reflector,
+        supervisor=supervisor,
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1673,6 +1683,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ripcord: run the low-thinking JSON reflector after each action batch",
     )
     r.add_argument(
+        "--supervisor",
+        action="store_true",
+        help="Ripcord: Supervisor control agent — plans steps, labels progress on the board, guides each turn",
+    )
+    r.add_argument(
         "--chat",
         action="store_true",
         help="Ripcord: interactive CLI window (one task per line; /help, /history, /quit)",
@@ -1793,6 +1808,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ripcord: run the low-thinking JSON reflector after action batches in serve sessions",
     )
+    serve.add_argument(
+        "--supervisor",
+        action="store_true",
+        help="Ripcord: run the Supervisor control agent in serve sessions",
+    )
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.add_argument(
         "--only-named-hosted",
@@ -1816,6 +1836,11 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--hedge", action="append", metavar="VENDOR:MODEL", help="Ripcord: extra provider to race")
     a.add_argument("--observer", action="store_true", help="Ripcord: read-only Observer on the shared board")
     a.add_argument("--reflector", action="store_true", help="Ripcord: low-thinking JSON reflector after batches")
+    a.add_argument(
+        "--supervisor",
+        action="store_true",
+        help="Ripcord: Supervisor control agent — plans steps, labels progress, guides each turn",
+    )
     a.add_argument("--history", action="store_true", help="Ripcord: persist history.jsonl + frames/")
     a.add_argument("--runs-dir")
     a.add_argument("--max-turns", type=int, help="turn budget per segment (runtime default: 24 live / 12 dry-run)")

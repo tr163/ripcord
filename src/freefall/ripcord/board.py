@@ -69,6 +69,28 @@ class Reflection:
 
 
 @dataclass(frozen=True)
+class Step:
+    """One step of the Supervisor's plan for the current task."""
+
+    id: int
+    title: str
+    status: str = "pending"  # pending | active | done | blocked
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Plan:
+    """Supervisor-owned execution plan stored on the shared blackboard."""
+
+    t: float = 0.0
+    goal: str = ""
+    steps: tuple[Step, ...] = ()
+    current: int | None = None  # active step id
+    revision: int = 0
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class BoardSnapshot:
     version: int
     task: str = ""
@@ -77,6 +99,7 @@ class BoardSnapshot:
     intent: Intent | None = None
     actions: tuple[ActionRecord, ...] = field(default_factory=tuple)
     reflection: Reflection | None = None
+    plan: Plan | None = None
 
 
 class Blackboard:
@@ -90,6 +113,7 @@ class Blackboard:
         self._intent: Intent | None = None
         self._actions: list[ActionRecord] = []
         self._reflection: Reflection | None = None
+        self._plan: Plan | None = None
         self._max_actions = max(1, int(max_actions))
         self.history = history
 
@@ -180,6 +204,20 @@ class Blackboard:
         )
         return self._bump()
 
+    def publish_plan(self, plan: Plan) -> int:
+        """Supervisor-owned step plan (completed / active / pending tags)."""
+        self._plan = plan
+        self._log(
+            "plan",
+            t=plan.t,
+            goal=plan.goal,
+            current=plan.current,
+            revision=plan.revision,
+            note=plan.note,
+            steps=[{"id": s.id, "title": s.title, "status": s.status, "note": s.note} for s in plan.steps],
+        )
+        return self._bump()
+
     def snapshot(self) -> BoardSnapshot:
         return BoardSnapshot(
             version=self._version,
@@ -189,6 +227,7 @@ class Blackboard:
             intent=self._intent,
             actions=tuple(self._actions),
             reflection=self._reflection,
+            plan=self._plan,
         )
 
 
@@ -230,4 +269,14 @@ def render_context(snapshot: BoardSnapshot, *, max_actions: int = 8) -> str:
             lines.append(f"  next: {ref.next_action_plan}")
         if ref.note:
             lines.append(f"  note: {ref.note}")
+    plan = snapshot.plan
+    if plan is not None:
+        current_label = plan.current if plan.current is not None else "-"
+        lines.append(f"[plan] goal={plan.goal} current={current_label} steps={len(plan.steps)}")
+        for step in plan.steps:
+            mark = {"done": "x", "active": ">", "blocked": "!", "pending": " "}.get(step.status, " ")
+            note = f" ({step.note})" if step.note else ""
+            lines.append(f"  [{mark}] {step.id}. {step.title}{note}")
+        if plan.note:
+            lines.append(f"  plan note: {plan.note}")
     return "\n".join(lines)

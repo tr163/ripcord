@@ -586,6 +586,7 @@ class Brain:
         frame_ready: Callable[[Frame], bool] | None = None,
         board=None,
         reflector=None,
+        supervisor=None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -598,6 +599,8 @@ class Brain:
         self.board = board
         # Ripcord post-action low-thinking reflector (freefall.ripcord.reflector.PostActionReflector) or None.
         self.reflector = reflector
+        # Ripcord Supervisor / control agent (freefall.ripcord.supervisor.Supervisor) or None.
+        self.supervisor = supervisor
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
         # it in live mode. None: keyboard lines are never refocused.
         self.front_app = front_app
@@ -2978,10 +2981,42 @@ class Brain:
             self.feedback.append(f"Low-thinking reflector: blocked or waiting for the user ({decision.note}).")
         return False
 
+    async def _supervise_after_turn(self, turn: int, n_cmds: int) -> str | None:
+        """Ripcord: let the Supervisor label plan steps and guide the next turn."""
+        board = self.board
+        if board is not None and getattr(self.supervisor, "board", None) is None:
+            self.supervisor.board = board
+        if board is not None:
+            actions = list(board.snapshot().actions[-max(1, n_cmds) :]) if n_cmds > 0 else []
+            observation = board.snapshot().observation
+        else:
+            actions = []
+            observation = None
+        frame = self.ring.newest()
+        guidance = await self.supervisor.review(
+            goal=self.task, turn=turn, actions=actions, observation=observation, frame=frame
+        )
+        plan = board.snapshot().plan if board is not None else None
+        self._log(
+            "supervisor",
+            turn=turn,
+            guidance=guidance or "",
+            plan=[{"id": s.id, "status": s.status, "title": s.title} for s in plan.steps] if plan else [],
+        )
+        if guidance:
+            self.print(f"supervisor: {guidance}")
+            self.feedback.append(f"Supervisor (control agent) guidance: {guidance}")
+        return guidance
+
     async def _run(self, task: str) -> RunResult:
         self.task = task
         if self.board is not None:
             self.board.set_task(task)
+        if self.supervisor is not None:
+            try:
+                await self.supervisor.plan(task)
+            except Exception as exc:  # noqa: BLE001 - planning failure must not block the task
+                self._log("supervisor_error", turn=0, error=error_text(exc, limit=300))
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -3147,6 +3182,11 @@ class Brain:
                         break
                 except Exception as exc:  # noqa: BLE001 - a reflector failure must not end the task
                     self._log("reflector_error", turn=turn, error=error_text(exc, limit=300))
+            if self.supervisor is not None and not self.killswitch.stopped:
+                try:
+                    await self._supervise_after_turn(turn, n)
+                except Exception as exc:  # noqa: BLE001 - supervisor failures must not end the task
+                    self._log("supervisor_error", turn=turn, error=error_text(exc, limit=300))
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.

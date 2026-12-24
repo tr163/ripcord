@@ -22,6 +22,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **Persistent history + frame archive** (`history.jsonl`, `frames/*.jpg`), recall queries, `ripcord-history` CLI | `src/freefall/ripcord/history.py`, `board.py`, `cli.py` |
 | **Server sessions** (`freefall serve --observer --history`): pooled/hedged provider, per-session board/history, background Observer | `src/freefall/server/session.py`, `cli.py` |
 | **Automatic Reflector** (`--reflector` on `run`/`serve`, config `ripcord_reflector`) after each action batch | `src/freefall/brain/loop.py`, `ripcord/factory.py`, `cli.py`, `server/session.py` |
+| **Supervisor control agent** (`--supervisor`): plan decomposition, blackboard step labels (done/active/pending/blocked), per-turn guidance; `board.plan` + GUI PLAN panel | `src/freefall/ripcord/supervisor.py`, `board.py`, `brain/loop.py`, `runtime.py`, `web/*` |
 | **Local `open "AppName"`** for the runtime: Start Menu shortcut / PATH exe / file / folder / URL resolution + duplicate-launch cooldown | `src/freefall/ripcord/open_app.py`, `act/executor.py`, `ripcord/runtime.py` |
 | **Local control API + Flight Deck GUI** (`ripcord api` / `ripcord gui`): `RipcordRuntime`, HTTP + SSE endpoints, single-page frontend in Edge app window | `src/freefall/ripcord/runtime.py`, `api.py`, `web/index.html`, `web/app.css`, `web/app.js`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
@@ -412,6 +413,45 @@ freefall serve --observer --history --host 127.0.0.1 --port 8765
 - Both flags are also accepted on `freefall run` and mapped to the same config fields (`ripcord_observer`,
   `ripcord_history`)
 
+## Supervisor control agent (`--supervisor`)
+
+A dedicated Orchestrator/control agent that watches the shared blackboard and resolves control conflicts by owning the
+plan instead of letting the fast actor wander:
+
+```powershell
+ripcord.exe gui --provider opencode-go:deepseek-v4.1-flash --reasoning-effort none --supervisor `
+  --history --live --no-confirm --max-turns 24 --max-seconds 300 --max-continuations 2
+```
+
+How it works (`src/freefall/ripcord/supervisor.py`, separate provider instance sharing the Go session header; it
+follows the planner's configured thinking effort — `low` when unset, `none` when thinking is turned off):
+
+1. **Plan (`Supervisor.plan(goal)`)**: at task start the Supervisor decomposes the goal into 2–8 short ordered,
+   verifiable GUI steps (strict JSON) and publishes `Plan(steps=[Step(id,title,status,note)], current, revision)` to
+   `board.plan`. Invalid replies fall back to a single-step plan; a continuation with the same goal reuses the plan.
+2. **Label (`Supervisor.review(...)`)**: after every planner turn (including batches with no commands) the Brain calls
+   the Supervisor with the current plan, the actions of that batch, the board snapshot, Observer observation and latest
+   frame. It tags each step **done / active / pending / blocked** (strict JSON; invalid replies leave the plan
+   unchanged), keeps exactly one active step, and records notes (e.g. why a step is blocked).
+3. **Guide**: the Supervisor returns one short imperative instruction for the next actor turn (or confirms completion).
+   The Brain appends it as `Supervisor (control agent) guidance: ...` feedback and logs `supervisor` events. The plan is
+   rendered into every planner prompt as:
+   ```
+   [plan] goal=... current=2 steps=4
+     [x] 1. open 立创EDA
+     [>] 2. 新建工程
+     [ ] 3. 放置降压电路
+   ```
+   so the actor sees which steps are already done and which one is active.
+4. **Board & GUI**: `Blackboard.publish_plan` logs a `plan` history event; `GET /api/board` includes `plan`; the
+   Flight Deck TELEMETRY panel shows a **SUPERVISOR PLAN** block (✓ done, ▸ active, ! blocked) and the footer shows
+   `SUP ON/OFF`. Supervisor runs sequentially with the actor (never concurrent actions), uses its own provider
+   instance, and failures are logged (`supervisor_error`) without ending the task.
+
+Modes: `--supervisor` (or config `ripcord_supervisor = true`) on `run`, `api`/`gui`, and `serve`. Tests:
+`tests/test_ripcord_supervisor.py` (plan/review JSON parsing, board plan render, plan reuse, invalid-reply safety,
+Brain plan→guidance→next-turn context integration).
+
 ## Verification
 
 ```bash
@@ -465,6 +505,10 @@ Recorded runs (2026-12-24):
   `/api/stop` cancels a task even before its coroutine starts, clears the queue, emits a `cancelled` result and never
   leaves `busy=True`; `/api/stop {"clear_queue": false}` is accepted; `make_observer_provider` creates a separate
   instance, shares the Go session header and uses the shared pool at OBSERVER priority (31 API/server/concurrency tests)
+- Supervisor tests (`tests/test_ripcord_supervisor.py`): plan JSON (strings/dicts/fences), review JSON statuses and
+  notes, plan rendered in `render_context` (`[x]/[>]/[ ]`), plan reuse for the same goal, invalid review leaves the plan
+  untouched, invalid plan falls back to one step, and a two-turn Brain run receives the synthesized plan on turn 2 plus
+  `Supervisor (control agent) guidance: Now type hello in the editor.` and ends with both steps tagged done
 - Flight Deck frontend: submitting while a task is running now queues the next task (shows `[queued] #id position N`),
   the hint line shows the queue count, and `ABORT RUN` clears current + queue
 - Long-task auto-continuation tests (`tests/test_ripcord_api.py`): a task whose first segment ends `max_turns=1` is
@@ -489,6 +533,7 @@ Figures are single-run smoke measurements, not a benchmark.
 
 ## Roadmap
 
+- Supervisor: auto-retry/blocked-step alternative strategy when a step stays blocked, and optional step-level history recall
 - GUI extras: settings dialog (provider/model/flags), frame thumbnail preview from archived JPEGs, voice button
 - Chat window voice input / live microphone hotkeys (current chat is text-only, one task per line)
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
