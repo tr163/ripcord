@@ -1392,8 +1392,12 @@ def cmd_api(args) -> int:
             "(GET /api/status, /api/board, /api/history, /api/events; POST /api/task, /api/stop)",
             flush=True,
         )
+        open_ui = bool(getattr(args, "open_ui", False))
+        open_overlay = (open_ui or bool(getattr(args, "overlay", False))) and not bool(
+            getattr(args, "no_overlay", False)
+        )
         try:
-            await serve(runtime, host=args.host, port=args.port, open_ui=bool(getattr(args, "open_ui", False)))
+            await serve(runtime, host=args.host, port=args.port, open_ui=open_ui, open_overlay=open_overlay)
         finally:
             await runtime.close()
 
@@ -1859,6 +1863,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     a.add_argument("--no-capture", action="store_true", help="skip screen capture (test harness)")
     a.add_argument("--open-ui", action="store_true", help="open the Flight Deck GUI in an Edge app window")
+    a.add_argument("--overlay", action="store_true", help="also start the always-on-top progress/glow overlay")
+    a.add_argument("--no-overlay", action="store_true", help="do not start the overlay even with --open-ui/gui")
     mode = a.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="plan commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real mouse/keyboard input")

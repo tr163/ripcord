@@ -171,12 +171,33 @@ def create_app(runtime) -> Starlette:
     )
 
 
-async def serve(runtime, host: str = "127.0.0.1", port: int = 8791, *, open_ui: bool = False) -> None:
+def spawn_overlay(url: str) -> bool:
+    """Start the always-on-top glow/progress overlay as a separate process."""
+    try:
+        subprocess.Popen(
+            [sys.executable, "-m", "freefall.ripcord.overlay", "--url", url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        return True
+    except OSError:
+        return False
+
+
+async def serve(
+    runtime,
+    host: str = "127.0.0.1",
+    port: int = 8791,
+    *,
+    open_ui: bool = False,
+    open_overlay: bool = False,
+) -> None:
     import uvicorn
 
     app = create_app(runtime)
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
-    if not open_ui:
+    if not (open_ui or open_overlay):
         await server.serve()
         return
     task = asyncio.create_task(server.serve())
@@ -186,5 +207,8 @@ async def serve(runtime, host: str = "127.0.0.1", port: int = 8791, *, open_ui: 
         await asyncio.sleep(0.05)
     shown_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     url = f"http://{shown_host}:{port}/"
-    print(f"Flight Deck frontend: {open_app_window(url)} -> {url}", flush=True)
+    if open_ui:
+        print(f"Flight Deck frontend: {open_app_window(url)} -> {url}", flush=True)
+    if open_overlay:
+        print(f"Overlay: {'started' if spawn_overlay(url) else 'failed (run python -m freefall.ripcord.overlay)'}", flush=True)
     await task

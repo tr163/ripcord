@@ -106,6 +106,7 @@ class RipcordRuntime:
         self._active_task: asyncio.Task | None = None
         self._active_task_id: str | None = None
         self._queue: list[dict] = []
+        self.last_result: dict | None = None
         self._closing = False
         self._started_at: float | None = None
         self._history_dir: str | None = None
@@ -332,6 +333,7 @@ class RipcordRuntime:
             "queue": [{"id": str(item["id"]), "text": item["text"]} for item in self._queue],
             "queue_len": len(self._queue),
             "max_continuations": self.max_continuations,
+            "last_result": dict(self.last_result) if self.last_result else None,
             "uptime_s": round(time.time() - self._started_at, 2) if self._started_at else 0.0,
             "events_subscribers": self.bus.subscribers,
             "log_tail": self.printer.lines[-20:] if self.printer is not None else [],
@@ -388,6 +390,7 @@ class RipcordRuntime:
         self.brain.note_task_id = task_id
         self.busy = True
         self._active_task_id = str(task_id)
+        self.last_result = None
         self.bus.publish({"type": "task", "id": str(task_id), "text": text})
         self._active_task = asyncio.create_task(self._run_task(text, task_id))
         self.bus.publish({"type": "status", **self.status()})
@@ -476,22 +479,27 @@ class RipcordRuntime:
         self.busy = False
         self._active_task_id = None
         self._active_task = None
+        payload = None
         if cancelled:
-            self.bus.publish(
-                {"type": "result", "task_id": str(task_id), "status": "cancelled", "summary": "stopped by request"}
-            )
+            payload = {
+                "task_id": str(task_id),
+                "status": "cancelled",
+                "summary": "stopped by request",
+                "finished_at": time.time(),
+            }
         elif result is not None:
-            self.bus.publish(
-                {
-                    "type": "result",
-                    "task_id": str(task_id),
-                    "status": result.status,
-                    "summary": result.summary,
-                    "error": result.error,
-                    "turns": result.turns,
-                    "commands": result.commands,
-                }
-            )
+            payload = {
+                "task_id": str(task_id),
+                "status": result.status,
+                "summary": result.summary,
+                "error": result.error,
+                "turns": result.turns,
+                "commands": result.commands,
+                "finished_at": time.time(),
+            }
+        if payload is not None:
+            self.last_result = payload
+            self.bus.publish({"type": "result", **payload})
         self._start_next()
         self.bus.publish({"type": "status", **self.status()})
 

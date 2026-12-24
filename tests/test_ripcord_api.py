@@ -158,6 +158,8 @@ def test_runtime_runs_two_tasks_and_publishes_events(tmp_path, monkeypatch):
         action_lines = [e["data"]["line"] for e in runtime.history_events(kinds=["action"])]
         assert action_lines[-3:] == ["click 10 10", 'done "one ok"', 'done "two ok"']
         assert runtime.status()["history"] is True
+        assert runtime.status()["last_result"]["status"] == "done"
+        assert runtime.status()["last_result"]["summary"] == "two ok"
         await runtime.close()
         assert runtime.started is False
 
