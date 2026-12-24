@@ -198,6 +198,7 @@ class Config:
     ripcord_history: bool = False  # serve/run: persist history.jsonl + frames/ archive
     ripcord_reflector: bool = False  # serve/run: low-thinking JSON reflector after each action batch
     ripcord_supervisor: bool = False  # serve/run: Supervisor control agent (plans steps, labels progress, guides turns)
+    ripcord_supervisor_effort: str = "low"  # Supervisor thinking effort (low = better judgments, none = faster)
 
     # capture
     max_edge: int = 1280

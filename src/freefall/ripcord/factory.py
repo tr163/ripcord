@@ -84,15 +84,15 @@ def make_reflector(cfg, board=None, *, base_provider=None, get_provider_func=Non
 def make_supervisor(cfg, board=None, *, base_provider=None, get_provider_func=None):
     """Build the Supervisor control agent (JSON planner/reviewer).
 
-    It follows the configured thinking effort (``low`` when the provider default
-    is left unset) so it stays as fast as the planner when the user turns
-    thinking off.
+    The supervisor defaults to low thinking (``ripcord_supervisor_effort``) so
+    its progress labels and recovery guidance are sharper than a no-think
+    actor; set that config to ``none`` if speed matters more.
     """
     from .supervisor import Supervisor
 
     lookup = get_provider_func or get_provider
     sup_cfg = copy.copy(cfg)
-    sup_cfg.reasoning_effort = cfg.reasoning_effort or "low"
-    low = lookup(cfg.provider, sup_cfg)
-    _copy_session_id(low, base_provider)
-    return Supervisor(low, board)
+    sup_cfg.reasoning_effort = getattr(cfg, "ripcord_supervisor_effort", "") or "low"
+    sup = lookup(cfg.provider, sup_cfg)
+    _copy_session_id(sup, base_provider)
+    return Supervisor(sup, board)

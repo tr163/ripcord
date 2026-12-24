@@ -423,12 +423,16 @@ ripcord.exe gui --provider opencode-go:deepseek-v4.1-flash --reasoning-effort no
   --history --live --no-confirm --max-turns 24 --max-seconds 300 --max-continuations 2
 ```
 
-How it works (`src/freefall/ripcord/supervisor.py`, separate provider instance sharing the Go session header; it
-follows the planner's configured thinking effort — `low` when unset, `none` when thinking is turned off):
+How it works (`src/freefall/ripcord/supervisor.py`, separate provider instance sharing the Go session header;
+thinking effort is `ripcord_supervisor_effort`, default `low` even when the planner runs with `none`, so its progress
+labels and recovery guidance stay sharper; set it to `none` if speed matters more):
 
 1. **Plan (`Supervisor.plan(goal)`)**: at task start the Supervisor decomposes the goal into 2–8 short ordered,
    verifiable GUI steps (strict JSON) and publishes `Plan(steps=[Step(id,title,status,note)], current, revision)` to
    `board.plan`. Invalid replies fall back to a single-step plan; a continuation with the same goal reuses the plan.
+   The planner hint also teaches ad/popup recovery: click a video card's title text/thumbnail (not banner/carousel
+   images or top ads), and when an ad/popup/wrong page/new tab appears press `esc`/`ctrl+w` or `alt+left` first, then
+   re-read the screenshot instead of repeating the click.
 2. **Label (`Supervisor.review(...)`)**: after every planner turn (including batches with no commands) the Brain calls
    the Supervisor with the current plan, the actions of that batch, the board snapshot, Observer observation and latest
    frame. It tags each step **done / active / pending / blocked** (strict JSON; invalid replies leave the plan

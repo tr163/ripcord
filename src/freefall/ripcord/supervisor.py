@@ -35,9 +35,14 @@ fast actor the single next thing to do (or confirm the whole goal is complete).
 
 Strict rules:
 - Mark a step done ONLY if the actions or the screen observation prove it happened. Never trust a planner claim alone.
+  Attempting an action (e.g. clicking a link) is NOT proof that the next page loaded or the video plays.
 - If the latest actions failed, were refused, or repeated the same click/typing without visible progress, mark the
   current step blocked with a short reason and give a concretely different alternative (another button, keyboard
   shortcut, menu, or asking the user).
+- If the screen shows an advertisement, popup, wrong page, wrong tab or unexpected state, do NOT keep clicking the same
+  place: mark the current step blocked/active with the cause and make guidance a concrete recovery action (e.g.
+  "press esc or ctrl+w to close the ad tab", "press alt+left to go back", "click the video title text, not the banner
+  image", or "press ctrl+l and enter the official URL").
 - Keep exactly one step active unless the task is complete. Never run ahead to later steps.
 - guidance must be one short imperative sentence for the very next action. Empty string when complete.
 Return ONE strict JSON object and nothing else:

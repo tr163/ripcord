@@ -268,10 +268,11 @@ class RipcordRuntime:
             "Ripcord efficiency: finish in fewer turns. Combine independent commands in one reply; "
             "prefer `open \"AppName\"` to launch an installed app instead of Win-key search or clicking taskbar icons; "
             "for a website use `open \"https://...\"` directly instead of ctrl+l/type/return, and never open the "
-            "same URL twice; click a video/title once, wait briefly, then click the player and press f for fullscreen; "
-            "do not repeat the same click more than twice (a link may open a new tab — use the new tab instead of "
-            "clicking again); avoid inspect unless the target is unreadable; keep waits <= 800 ms unless the app is "
-            "clearly loading; if a step fails, try a different approach."
+            "same URL twice; click a video card's title text or thumbnail once (never big banner/carousel images or "
+            "top ads), wait briefly, then click the player and press f for fullscreen; if an ad, popup, wrong page "
+            "or new tab appears, recover first: press esc or ctrl+w to close it, or alt+left to go back, then look "
+            "again; do not repeat the same click more than twice; avoid inspect unless the target is unreadable; "
+            "keep waits <= 800 ms unless the app is clearly loading; if a step fails, try a different approach."
         )
         self._observer_stop = asyncio.Event()
         if board is not None and use_observer:
