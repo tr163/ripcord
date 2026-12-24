@@ -284,6 +284,8 @@ def test_api_parser_live_and_no_confirm_flags():
     )
     assert args.live is True and args.no_confirm is True and args.history is True
     assert args.reasoning_effort == "none"
+    gui = build_parser().parse_args(["api", "--open-ui", "--overlay", "--no-overlay"])
+    assert gui.open_ui is True and gui.overlay is True and gui.no_overlay is True
 
 
 def test_runtime_rejects_task_before_start():

@@ -24,6 +24,7 @@ License: **MIT** (same as Freefall). Upstream copyright notices are kept in `LIC
 | **Automatic Reflector** (`--reflector` on `run`/`serve`, config `ripcord_reflector`) after each action batch | `src/freefall/brain/loop.py`, `ripcord/factory.py`, `cli.py`, `server/session.py` |
 | **Supervisor control agent** (`--supervisor`): plan decomposition, blackboard step labels (done/active/pending/blocked), per-turn guidance; `board.plan` + GUI PLAN panel | `src/freefall/ripcord/supervisor.py`, `board.py`, `brain/loop.py`, `runtime.py`, `web/*` |
 | **Local `open "AppName"`** for the runtime: Start Menu shortcut / PATH exe / file / folder / URL resolution + duplicate-launch cooldown | `src/freefall/ripcord/open_app.py`, `act/executor.py`, `ripcord/runtime.py` |
+| **Always-on-top overlay** (`ripcord.overlay`): ice-blue screen-edge glow while executing + click-through progress HUD (task, plan, queue, last result) | `src/freefall/ripcord/overlay.py`, `api.py`, `cli.py` |
 | **Local control API + Flight Deck GUI** (`ripcord api` / `ripcord gui`): `RipcordRuntime`, HTTP + SSE endpoints, single-page frontend in Edge app window | `src/freefall/ripcord/runtime.py`, `api.py`, `web/index.html`, `web/app.css`, `web/app.js`, `cli.py` |
 | **sherpa-onnx streaming STT adapter** (partial/final events) + `--stt sherpa:<dir>` / `sherpa:local` batch backend | `src/freefall/ripcord/stt.py`, `src/freefall/audio/stt.py` |
 | Config/CLI wiring: `hedge`, `max_inflight`, `--hedge`, `--observer` | `src/freefall/config.py`, `src/freefall/cli.py`, `src/freefall/ripcord/factory.py` |
@@ -413,6 +414,22 @@ freefall serve --observer --history --host 127.0.0.1 --port 8765
 - Both flags are also accepted on `freefall run` and mapped to the same config fields (`ripcord_observer`,
   `ripcord_history`)
 
+## Overlay: ice-blue screen glow + floating progress HUD
+
+`ripcord gui` (and `ripcord api --open-ui`, or `--overlay`) automatically starts a separate always-on-top,
+click-through Tk overlay (`python -m freefall.ripcord.overlay --url http://127.0.0.1:8791`):
+
+- **Screen-edge glow**: while `/api/status` reports `busy=true`, layered stippled rectangles around all four edges
+  pulse in an ice-lake blue gradient (`#0a3747 → #3ec7ea → #8cecff → #f2feff`), easing in/out when work starts/stops.
+- **Floating HUD** (top-right, 540×118, chamfered dark panel with ice-blue border): `RIPCORD // FLIGHT DECK`, state pill
+  (`EXECUTING` / `DONE` / `ERROR` / `STOPPED` / `READY` / `OFFLINE`), active task or final result summary, Supervisor
+  plan progress (`PLAN 2/5 ▸ current step` + progress bar), model/queue count and `Esc ×2 to stop`.
+- **Click-through & no focus steal**: Windows `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`
+  via ctypes; it never covers the taskbar/alt-tab and never blocks mouse clicks on other windows.
+- **Data**: polls `/api/status` (now includes `last_result`) and `/api/board` every 350 ms in a background thread; exits
+  itself ~8 s after the control API disappears; single-instance mutex per port prevents duplicate overlays.
+- Disable with `ripcord gui --no-overlay`; `/api/status` exposes `last_result` for anyone building another client.
+
 ## Supervisor control agent (`--supervisor`)
 
 A dedicated Orchestrator/control agent that watches the shared blackboard and resolves control conflicts by owning the
@@ -513,6 +530,10 @@ Recorded runs (2026-12-24):
   notes, plan rendered in `render_context` (`[x]/[>]/[ ]`), plan reuse for the same goal, invalid review leaves the plan
   untouched, invalid plan falls back to one step, and a two-turn Brain run receives the synthesized plan on turn 2 plus
   `Supervisor (control agent) guidance: Now type hello in the editor.` and ends with both steps tagged done
+- Overlay verified live on Windows: `ripcord gui` printed `Overlay: started`; full-screen screenshot showed the
+  ice-blue pulsing border glow and top-right HUD (`EXECUTING`, task text, `PLAN 1/4 ▸ 新建工程` with progress bar,
+  model + `queue 1`, `Esc ×2 to stop`) against a temporary busy fake API, and the idle overlay panel against the real
+  8791 server; overlay exits on its own when the API stops
 - Flight Deck frontend: submitting while a task is running now queues the next task (shows `[queued] #id position N`),
   the hint line shows the queue count, and `ABORT RUN` clears current + queue
 - Long-task auto-continuation tests (`tests/test_ripcord_api.py`): a task whose first segment ends `max_turns=1` is
@@ -538,6 +559,7 @@ Figures are single-run smoke measurements, not a benchmark.
 ## Roadmap
 
 - Supervisor: auto-retry/blocked-step alternative strategy when a step stays blocked, and optional step-level history recall
+- Overlay extras: optional mini controls (pause/stop), click-through toggle, per-monitor outline
 - GUI extras: settings dialog (provider/model/flags), frame thumbnail preview from archived JPEGs, voice button
 - Chat window voice input / live microphone hotkeys (current chat is text-only, one task per line)
 - Microphone hardware test with SenseVoice (voice-file + real model already validated end-to-end)
