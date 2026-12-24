@@ -246,6 +246,42 @@ def test_runtime_auto_continues_after_stuck_and_resets_repeat_state(tmp_path, mo
     asyncio.run(go())
 
 
+def test_runtime_rearms_killswitch_for_next_task(tmp_path, monkeypatch):
+    provider = FakeProvider(script=['done "second ok"\n'], chunk=5)
+    monkeypatch.setattr("freefall.ripcord.factory.get_provider", lambda spec, cfg: provider)
+    cfg = Config(provider="fake:demo", decider="fake", stt="fake", data_dir=str(tmp_path), max_turns=2)
+    runtime = RipcordRuntime(cfg, live=False, no_tap=True, use_capture=False)
+
+    async def go():
+        await runtime.start()
+        q = runtime.bus.subscribe()
+        runtime.ring.push(
+            Frame(b"\xff\xd8jpeg", 1280, 831, runtime.clock.now(), display=DisplayGeometry(1, 0, 0, 1512, 982, 2.0))
+        )
+        runtime.submit_task("first task")
+        runtime.killswitch.trigger("Esc pressed twice")  # Esc-x2 during the new task
+        await runtime.wait_task()
+        assert provider.calls == []  # stopped before any planner turn
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        assert events[-1]["type"] == "status"
+        results = [e for e in events if e["type"] == "result"]
+        assert results[-1]["status"] == "stopped" and "Esc pressed twice" in (results[-1]["summary"] or "")
+
+        # Next task re-arms the kill switch instead of being stopped at turn 0.
+        assert runtime.submit_task("second task")["state"] == "working"
+        await runtime.wait_task()
+        while not q.empty():
+            events.append(q.get_nowait())
+        results = [e for e in events if e["type"] == "result"]
+        assert results[-1]["status"] == "done" and results[-1]["summary"] == "second ok"
+        assert runtime.killswitch.stopped is False and len(provider.calls) == 1
+        await runtime.close()
+
+    asyncio.run(go())
+
+
 def test_runtime_stop_cancels_active_task_and_clears_queue(tmp_path, monkeypatch):
     script = "click 10 10\n" + "x" * 120 + '\ndone "slow"\n'
     provider = FakeProvider(script=[script, 'done "never"\n'], chunk=4, delay_s=0.05)

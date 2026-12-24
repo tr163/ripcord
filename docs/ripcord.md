@@ -384,6 +384,11 @@ Thinking strength defaults to `low`; pass `--reasoning-effort none` on `run`/`ap
   (`make_reflector`), and every hedge leg is a separate instance; only the tool/model-level session header is shared.
 - **Bounded event queues**: `EventBus` drops the oldest event for a slow subscriber instead of blocking producers, so a
   stalled GUI/SSE client can never stall the planner or Observer.
+- **Esc-x2 kill switch is re-armed per task**: the runtime reuses one `KillSwitch` (the input monitor holds its
+  reference), and a trigger used to stay set forever — after the user pressed Esc twice once, every later task ended
+  immediately with `STOPPED — Esc pressed twice` at 0 turns. `KillSwitch.reset()` now clears the stopped flag, reason
+  and last-Esc timestamp in `_start_task`, so Esc×2 stops only the current run and the next task starts normally
+  (`tests/test_ripcord_api.py::test_runtime_rearms_killswitch_for_next_task`).
 - **Board/Agent serialization**: all board writes happen on the event loop without awaits inside mutators; Observer,
   Planner and Reflector only communicate via immutable `BoardSnapshot`s, and the existing `RequestPool` bounds
   in-flight model calls (`max_inflight`, priorities USER > OBSERVER > HEDGE).

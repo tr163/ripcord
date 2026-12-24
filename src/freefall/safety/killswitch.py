@@ -29,3 +29,14 @@ class KillSwitch:
     @property
     def stopped(self) -> bool:
         return self._stopped.is_set()
+
+    def reset(self) -> None:
+        """Rearm the switch for the next task (Ripcord runtime reuse).
+
+        The Esc monitor keeps its reference to this object, so clearing the
+        stopped flag lets the user press Esc twice again to stop the new task
+        instead of every later task being stopped by a stale trigger.
+        """
+        self._stopped.clear()
+        self.reason = None
+        self._last_esc = None

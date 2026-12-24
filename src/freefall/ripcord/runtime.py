@@ -95,6 +95,7 @@ class RipcordRuntime:
         self.provider = None
         self.supervisor = None
         self.brain = None
+        self.killswitch = None
         self.executor = None
         self.capturer = None
         self.monitor = None
@@ -186,6 +187,7 @@ class RipcordRuntime:
             )
         else:
             killswitch = KillSwitch()
+        self.killswitch = killswitch
         self.executor = Executor(
             make_input_backend(self.live),
             clock,
@@ -387,6 +389,10 @@ class RipcordRuntime:
             task_id = record.id
         else:
             self.tasks.activate(task_id)
+        # Esc-x2 is sticky until the failing run ends; rearm it for each new
+        # task so a previous stop does not kill every later task at turn 0.
+        if self.killswitch is not None:
+            self.killswitch.reset()
         self.brain.note_task_id = task_id
         self.busy = True
         self._active_task_id = str(task_id)
