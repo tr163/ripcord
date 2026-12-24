@@ -2918,13 +2918,48 @@ class Brain:
         return None
 
     # -------------------------------------------------------------------- run
-    async def run(self, task: str) -> RunResult:
+    def _reset_task_state(self) -> None:
+        """Ripcord: clear per-task Brain state before a fresh task.
+
+        The runtime reuses one Brain across tasks; without this the previous
+        task's `_done_summary` / `said` / repeat memory leaked into the next
+        task (it ended immediately with the old DONE summary).
+        """
+        self._done_summary = None
+        self.said = []
+        self._spoke = False
+        self._answered = False
+        self._draw_refused = False
+        self._ran_action = False
+        self._drew = False
+        self._opened = None
+        self._prev_actions = []
+        self._repeat_streak = 0
+        self._prev_done = False
+        self._repeat_blocked = []
+        self._refused_streak = 0
+        self.feedback = []
+        self.extra_images = []
+        self.confirmed = []
+        self.timings = []
+        self._turn_actions = []
+        self._turn_verbs = set()
+        self._turn_typed = self._turn_submits = False
+        self._turn_mutated = False
+        self._turn_commands = 0
+        self._interrupt_reasons = []
+        self.interrupted.clear()
+        self._hold = None
+
+    async def run(self, task: str, *, continue_task: bool = False) -> RunResult:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
-        A run that acts holds the acting lock (safety/acting.py) throughout."""
+        A run that acts holds the acting lock (safety/acting.py) throughout.
+        `continue_task=True` keeps per-task state/feedback for a runtime
+        continuation segment of the same task."""
         with self.acting():
             try:
-                return await self._run(task)
+                return await self._run(task, continue_task=continue_task)
             except BaseException:
                 for w in self._watchers:
                     w.cancel()
@@ -3008,8 +3043,10 @@ class Brain:
             self.feedback.append(f"Supervisor (control agent) guidance: {guidance}")
         return guidance
 
-    async def _run(self, task: str) -> RunResult:
+    async def _run(self, task: str, *, continue_task: bool = False) -> RunResult:
         self.task = task
+        if not continue_task:
+            self._reset_task_state()
         if self.board is not None:
             self.board.set_task(task)
         if self.supervisor is not None:

@@ -384,6 +384,12 @@ Thinking strength defaults to `low`; pass `--reasoning-effort none` on `run`/`ap
   (`make_reflector`), and every hedge leg is a separate instance; only the tool/model-level session header is shared.
 - **Bounded event queues**: `EventBus` drops the oldest event for a slow subscriber instead of blocking producers, so a
   stalled GUI/SSE client can never stall the planner or Observer.
+- **Per-task Brain state reset**: the runtime reuses one `Brain` across tasks, and Freefall's `_done_summary` (plus
+  `said`, repeat-detector memory, confirmed list, timings, interrupt flags) used to survive into the next task. A new
+  task that did not emit `done` itself therefore ended immediately with the *previous* task's DONE summary (e.g. the
+  bilibili summary shown after "打开 VS Code"). `Brain.run(task, continue_task=False)` now calls
+  `_reset_task_state()` for every fresh task; runtime auto-continuation passes `continue_task=True` so its feedback and
+  state survive across segments (`tests/test_ripcord_brain_retry.py::test_brain_reuse_does_not_leak_previous_done_summary_into_next_task`).
 - **Esc-x2 kill switch is re-armed per task**: the runtime reuses one `KillSwitch` (the input monitor holds its
   reference), and a trigger used to stay set forever — after the user pressed Esc twice once, every later task ended
   immediately with `STOPPED — Esc pressed twice` at 0 turns. `KillSwitch.reset()` now clears the stopped flag, reason

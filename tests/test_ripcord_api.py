@@ -216,7 +216,7 @@ def test_runtime_auto_continues_after_stuck_and_resets_repeat_state(tmp_path, mo
             self._prev_done = True
             self.note_task_id = None
 
-        async def run(self, text):
+        async def run(self, text, **kwargs):
             self.calls += 1
             self.feedback_seen.append(list(self.feedback))
             if self.calls == 1:

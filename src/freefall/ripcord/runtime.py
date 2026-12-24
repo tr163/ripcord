@@ -427,7 +427,7 @@ class RipcordRuntime:
                         "task from the current screen; do not repeat steps that already succeeded."
                     )
             try:
-                result = await self.brain.run(text)
+                result = await self.brain.run(text, continue_task=(segment > 1))
             except asyncio.CancelledError:
                 cancelled = True
                 break
